@@ -148,9 +148,11 @@ patch('src/pages/NativeStream.tsx', [
 import glob
 
 XLITE = r"""import React from 'react';
-import {View, Text, StyleSheet, ScrollView, TouchableOpacity,
+import {View, Text, StyleSheet, ScrollView, TouchableOpacity, Image,
   requireNativeComponent} from 'react-native';
+import {SKINS} from './XLSkins';
 import Slider from '@react-native-community/slider';
+import {getSettings} from '../store/settingStore';
 
 const short: any = {LeftTrigger: 'LT', RightTrigger: 'RT', LeftShoulder: 'LB',
   RightShoulder: 'RB', LeftThumb: 'L3', RightThumb: 'R3', DPadUp: '↑',
@@ -160,10 +162,110 @@ const short: any = {LeftTrigger: 'LT', RightTrigger: 'RT', LeftShoulder: 'LB',
 // sedang menahan analog atau tombol.
 export const TouchArea: any = requireNativeComponent('XLiteTouchView');
 
+export const isOutline = () => (getSettings() as any).xl_outline !== false;
+export const outlineBox = () =>
+  isOutline() ? {borderWidth: 2, borderColor: 'rgba(255,255,255,0.9)'} : null;
+export const outlineStick = () =>
+  isOutline() ? {backgroundColor: 'transparent'} : null;
+
+const autoSkin: any = {A: 'aksi_a', B: 'aksi_b', X: 'aksi_x', Y: 'aksi_y',
+  LeftShoulder: 'bahu_lb', RightShoulder: 'bahu_rb', LeftTrigger: 'bahu_lt',
+  RightTrigger: 'bahu_rt', LeftThumb: 'stik_ls', RightThumb: 'stik_rs',
+  View: 'sistem_view', Menu: 'sistem_menu', DPad: 'dpad_default',
+  DPadUp: 'arah_up', DPadDown: 'arah_down', DPadLeft: 'arah_left', DPadRight: 'arah_right'};
+
+const memberName = (b: any) => (b.combo && b.combo.length === 1 ? b.combo[0] : b.name);
+const skinsFor = (b: any) => {
+  if (b.combo && b.combo.length > 1) {
+    return SKINS.filter(n => !n.startsWith('dpad_'));
+  }
+  const auto = autoSkin[memberName(b)];
+  return auto ? SKINS.filter(n => n.startsWith(auto.split('_')[0] + '_')) : [];
+};
+const withAutoSkin = (b: any) => {
+  const auto = autoSkin[memberName(b)];
+  return auto && SKINS.includes(auto) ? {...b, skin: auto} : b;
+};
+
+export const XLSkin = ({button}: any) => {
+  const name = memberName(button);
+  const base = button.combo ? 60 : name === 'DPad' ? button.width ?? 160
+    : ['A', 'B', 'X', 'Y'].includes(name) ? 60 : 50;
+  const size = base * (button.scale ?? 1);
+  return <Image source={{uri: 'xlskin_' + button.skin}} style={{width: size, height: size}} />;
+};
+
+export const XLButtonOptions = ({selected, buttons, setButtons, onClose}: any) => {
+  if (!selected) {
+    return null;
+  }
+  const key = (b: any) => b.id ?? b.name;
+  const change = (data: any) =>
+    setButtons(buttons.map((b: any) => (key(b) === key(selected) ? {...b, ...data} : b)));
+  const all = (fn: any) => setButtons(buttons.map(fn));
+  const list = skinsFor(selected);
+  const action = (title: string, onPress: any) => (
+    <TouchableOpacity style={styles.option} onPress={onPress}>
+      <Text style={styles.label}>{title}</Text>
+    </TouchableOpacity>
+  );
+  const split = () => {
+    const names = [['DPadUp', 55, 0], ['DPadLeft', 0, 55], ['DPadRight', 110, 55],
+      ['DPadDown', 55, 110]] as const;
+    setButtons([
+      ...buttons.map((b: any) => (b.name === 'DPad' ? {...b, show: false} : b)),
+      ...names.map(([n, dx, dy], i) => ({name: 'Combo', id: `Combo#${Date.now()}${i}`,
+        combo: [n], x: selected.x + dx, y: selected.y + dy, scale: 1, show: true})),
+    ]);
+    onClose();
+  };
+  return (
+    <View>
+      <Text style={styles.label}>
+        Opasitas tombol ini:{' '}
+        {selected.alpha === undefined ? 'ikut global' : Math.round(selected.alpha * 100) + '%'}
+      </Text>
+      <Slider minimumValue={5} maximumValue={100} step={5}
+        value={Math.round((selected.alpha ?? (getSettings().virtual_gamepad_opacity ?? 0.7)) * 100)}
+        onSlidingComplete={(v: number) => change({alpha: v / 100})} />
+      {selected.alpha !== undefined && action('Pakai opasitas ini untuk semua tombol',
+        () => all((b: any) => ({...b, alpha: selected.alpha})))}
+      {action('Semua tombol ikut opasitas global',
+        () => all(({alpha, ...b}: any) => b))}
+      {selected.name === 'DPad' && action('Pisah jadi 4 tombol arah', split)}
+      {list.length > 0 && (
+        <>
+          <Text style={styles.label}>Skin tombol ini</Text>
+          <ScrollView horizontal>
+            <TouchableOpacity style={[styles.thumb, !selected.skin && styles.picked]}
+              onPress={() => change({skin: undefined})}>
+              <Text style={styles.label}>Tanpa{'\n'}skin</Text>
+            </TouchableOpacity>
+            {list.map(n => (
+              <TouchableOpacity key={n}
+                style={[styles.thumb, selected.skin === n && styles.picked]}
+                onPress={() => change({skin: n})}>
+                <Image source={{uri: 'xlskin_' + n}} style={{width: 52, height: 52}} />
+              </TouchableOpacity>
+            ))}
+          </ScrollView>
+        </>
+      )}
+      {SKINS.length === 0 && <Text style={styles.label}>Belum ada skin (skins.zip)</Text>}
+      {SKINS.length > 0 && action('Pasang skin otomatis ke semua tombol', () => all(withAutoSkin))}
+      {SKINS.length > 0 && action('Lepas semua skin', () => all(({skin, ...b}: any) => b))}
+    </View>
+  );
+};
+
 export const ComboFace = ({button}: any) => {
+  if (button.skin) {
+    return <XLSkin button={button} />;
+  }
   const size = 60 * (button.scale ?? 1);
   return (
-    <View style={[styles.face, {width: size, height: size, borderRadius: size / 2}]}>
+    <View style={[styles.face, {width: size, height: size, borderRadius: size / 2},
+      isOutline() && {backgroundColor: 'transparent'}]}>
       <Text style={styles.label}>
         {button.combo.map((n: string) => short[n] ?? n).join(button.sequence ? '›' : '+')}
       </Text>
@@ -212,26 +314,31 @@ export const ComboButton = ({button, opacity, onPressIn, onPressOut}: any) => {
     release();
   }, []);
   const finger = React.useRef<number | null>(null);
+  const [down, setDown] = React.useState(false);
   const touch = (e: any) => {
     const t = e.nativeEvent;
     if (t.type === 'down' && finger.current === null) {
       finger.current = t.id;
+      setDown(true);
       start();
     } else if (t.type === 'up' && t.id === finger.current) {
       finger.current = null;
+      setDown(false);
       end();
     }
   };
   return (
     <View
       style={{position: 'absolute', zIndex: 10, left: button.x, top: button.y, opacity}}>
-      <ComboFace button={button} />
+      <View style={{transform: [{scale: down ? 0.88 : 1}]}}>
+        <ComboFace button={button} />
+      </View>
       <TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />
     </View>
   );
 };
 
-export const LookZone = ({sens, onMove}: any) => {
+const useLook = (sens: number, onMove: any) => {
   const last = React.useRef<any>(null);
   const timer = React.useRef<any>(null);
   const stop = () => onMove('right', {x: 0, y: 0});
@@ -268,7 +375,32 @@ export const LookZone = ({sens, onMove}: any) => {
     clearTimeout(timer.current);
     timer.current = setTimeout(stop, 60);
   };
-  return <TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />;
+  return touch;
+};
+
+export const LookZone = ({sens, onMove}: any) => (
+  <TouchArea style={StyleSheet.absoluteFill} onXlTouch={useLook(sens, onMove)} />
+);
+
+// Mode sentuh: jari yang turun saat analog kiri dipakai menjadi kamera,
+// selain itu diteruskan ke game sebagai sentuhan native.
+export const LookGate = ({walking, sens, onMove, children}: any) => {
+  const look = useLook(sens, onMove);
+  const mine = React.useRef<number | null>(null);
+  return children((e: any) => {
+    const t = e.nativeEvent;
+    if (t.type === 'down' && mine.current === null && walking.current) {
+      mine.current = t.id;
+    }
+    if (t.id !== mine.current) {
+      return false;
+    }
+    look(e);
+    if (t.type === 'up') {
+      mine.current = null;
+    }
+    return true;
+  });
 };
 
 const rows = [
@@ -290,6 +422,18 @@ export const XLitePanel = ({settings, onChange, onClose}: any) => (
             onSlidingComplete={(v: number) => onChange({[key]: v})} />
         </View>
       ))}
+      <Text style={styles.label}>
+        Opasitas semua tombol: {Math.round((settings.virtual_gamepad_opacity ?? 0.7) * 100)}%
+      </Text>
+      <Slider minimumValue={5} maximumValue={100} step={5}
+        value={Math.round((settings.virtual_gamepad_opacity ?? 0.7) * 100)}
+        onSlidingComplete={(v: number) => onChange({virtual_gamepad_opacity: v / 100})} />
+      <TouchableOpacity style={styles.btn}
+        onPress={() => onChange({xl_outline: settings.xl_outline === false})}>
+        <Text style={styles.label}>
+          Tampilan tombol: {settings.xl_outline === false ? 'PENUH' : 'GARIS'}
+        </Text>
+      </TouchableOpacity>
       <TouchableOpacity style={styles.btn}
         onPress={() => onChange({xl_look: settings.xl_look === false})}>
         <Text style={styles.label}>
@@ -319,6 +463,11 @@ const styles = StyleSheet.create({
   panel: {position: 'absolute', top: 40, bottom: 20, right: 20, width: 260,
     padding: 10, borderRadius: 10, backgroundColor: 'rgba(0,0,0,0.75)', zIndex: 30},
   btn: {padding: 10},
+  option: {padding: 8, marginVertical: 3, borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.15)'},
+  thumb: {width: 60, height: 60, marginRight: 6, borderRadius: 8, borderWidth: 2,
+    borderColor: 'transparent', alignItems: 'center', justifyContent: 'center'},
+  picked: {borderColor: '#4ade80'},
 });
 """
 open('src/components/XLite.tsx', 'w', encoding='utf-8').write(XLITE)
@@ -599,6 +748,9 @@ sub(T, r"    <View\s+style=\{styles\.overlay\}[\s\S]*?onTouchCancel=\{onTouchEnd
         <TouchArea
           style={styles.overlay}
           onXlTouch={(e: any) => {
+            if (intercept?.(e)) {
+              return;
+            }
             const t = e.nativeEvent;
             const event: any = {nativeEvent: {changedTouches: [
               {identifier: t.id, locationX: t.x, locationY: t.y}]}};
@@ -728,4 +880,392 @@ public class XLiteTouchViewManager extends SimpleViewManager<XLiteTouchView> {
 patch(TC + 'ButtonViewPackage.java', [
     ('new DPadViewManager()', 'new DPadViewManager(),\n            new XLiteTouchViewManager()', 1),
 ])
+# ===== Tahap 4: dua jari di mode sentuh, kamera sambil jalan, tombol model garis =====
+patch(T, [
+    ('  onPointerInput?: (event: PointerWireData) => void;\n};',
+     '  onPointerInput?: (event: PointerWireData) => void;\n  intercept?: (event: any) => boolean;\n};', 1),
+    ('  onPointerInput,\n}: NativeTouchOverlayProps', '  onPointerInput,\n  intercept,\n}: NativeTouchOverlayProps', 1),
+])
+# Area sentuh harus satu wadah dengan tombol. Kalau terpisah, Android memberikan
+# jari kedua ke wadah tombol selama jari pertama menahan analog.
+for f in (G, V):
+    patch(f, [('<View style={styles.wrap} pointerEvents="box-none">\n',
+               '<View style={styles.wrap} pointerEvents="box-none">\n      {background}\n', 1)])
+patch(G, [
+    ('  fixed?: boolean;\n', '  fixed?: boolean;\n  background?: any;\n', 1),
+    ('  fixed = false,\n', '  fixed = false,\n  background,\n', 1),
+])
+patch(V, [('  fixed = false,\n}: any) => {', '  fixed = false,\n  background,\n}: any) => {', 1)])
+
+patch(N, [
+    ("import {LookZone, XLitePanel} from '../components/XLite';",
+     "import {LookZone, LookGate, XLitePanel} from '../components/XLite';", 1),
+    ('  const [xlPanel, setXlPanel] = React.useState(false);\n',
+     '  const [xlPanel, setXlPanel] = React.useState(false);\n  const walking = React.useRef(false);\n', 1),
+    ('      gpState.LeftThumbXAxis = Number(leveledX);\n',
+     '      walking.current = Math.hypot(Number(leveledX), Number(leveledY)) > 0.2;\n'
+     '      gpState.LeftThumbXAxis = Number(leveledX);\n', 1),
+    ('    const useCustomVirtualGamepad =', """    const touchLayer = (intercept?: any) => (
+      <NativeTouchOverlay
+        enabled={true}
+        videoFormat={video_format}
+        onPointerInput={handleNativePointerInput}
+        intercept={intercept}
+      />
+    );
+    const background = touchMode ? (
+      lookOn ? (
+        <LookGate walking={walking} sens={xl.xl_sens ?? 2} onMove={handleStickMove}>
+          {touchLayer}
+        </LookGate>
+      ) : touchLayer()
+    ) : lookOn ? (
+      <LookZone sens={xl.xl_sens ?? 2} onMove={handleStickMove} />
+    ) : null;
+    const style = xl.xl_outline !== false ? 'garis' : 'penuh';
+    const useCustomVirtualGamepad =""", 1),
+    ('        <CustomVirtualGamepad\n', '        <CustomVirtualGamepad\n          key={style}\n          background={background}\n', 1),
+    ('        <VirtualGamepad\n', '        <VirtualGamepad\n          key={style}\n          background={background}\n', 1),
+])
+sub(N, r"      \{lookOn && showVirtualGamepad && !touchMode && !portraitMode &&[\s\S]*?\)\}\n\n", "")
+
+# komponen analog, tombol, D-pad meneruskan pilihan gaya ke kode native
+patch('src/components/ButtonView.tsx', [
+    ("} from 'react-native';\n", "} from 'react-native';\nimport {isOutline} from './XLite';\n", 1),
+    ('      {...rest}\n', '      {...rest}\n      {...({xlOutline: isOutline()} as any)}\n', 1),
+])
+patch('src/components/DPadView.tsx', [
+    ("} from 'react-native';\n", "} from 'react-native';\nimport {isOutline} from './XLite';\n", 1),
+    ('      {...rest}\n', '      {...rest}\n      {...({xlOutline: isOutline()} as any)}\n', 1),
+])
+patch('src/components/AnalogStick/index.jsx', [
+    ("import {requireNativeComponent} from 'react-native';\n",
+     "import {requireNativeComponent} from 'react-native';\nimport {isOutline} from '../XLite';\n", 1),
+    ('      {...props}\n', '      {...props}\n      xlOutline={isOutline()}\n', 1),
+])
+sub(G, r"(style=\{\[styles\.analogStick, \{[^}]*\}\])\}", lambda m: m[1][:-1] + ", outlineStick()]}", 2)
+sub(G, r"(borderRadius: 60 \* \(button\.scale \?\? 1\))\}\]\}", lambda m: m[1] + "}, outlineBox()]}", 2)
+patch(G, [("import {ComboButton} from './XLite';", "import {ComboButton, outlineBox, outlineStick} from './XLite';", 1)])
+patch(V, [
+    ('styles.leftJs, {opacity}]}', 'styles.leftJs, {opacity}, outlineBox()]}', 1),
+    ('styles.rightJs, {opacity}]}', 'styles.rightJs, {opacity}, outlineBox()]}', 1),
+    ('style={styles.analogStick}', 'style={[styles.analogStick, outlineStick()]}', 2),
+])
+sub(V, r"(import ButtonView from[^\n]*\n)", lambda m: m[1] + "import {outlineBox, outlineStick} from './XLite';\n")
+
+# preview di editor mengikuti gaya garis
+B = 'src/components/CustomGamepad/Button.tsx'
+patch(B, [
+    ("import {View} from 'react-native';", "import {View, Text} from 'react-native';\nimport {isOutline} from '../XLite';", 1),
+    ('  return (\n    <View style={style}>', """  const label: any = {A: 'A', B: 'B', X: 'X', Y: 'Y', LeftTrigger: 'LT', RightTrigger: 'RT',
+    LeftShoulder: 'LB', RightShoulder: 'RB', LeftThumb: 'L3', RightThumb: 'R3',
+    View: '\u29c9', Nexus: 'XBOX', Menu: '\u2630', DPadUp: '\u2191', DPadDown: '\u2193',
+    DPadLeft: '\u2190', DPadRight: '\u2192', DPad: '\u271a'};
+  if (isOutline() && label[name]) {
+    const size = Math.min(width, height) * scale;
+    return (
+      <View style={[style, {width: width * scale, height: height * scale,
+        alignItems: 'center', justifyContent: 'center'}]}>
+        <View style={{width: size, height: size, borderRadius: size / 2, borderWidth: 2,
+          borderColor: '#fff', alignItems: 'center', justifyContent: 'center'}}>
+          <Text style={{color: '#fff', fontWeight: 'bold', fontSize: size * 0.3}}>
+            {label[name]}
+          </Text>
+        </View>
+      </View>
+    );
+  }
+
+  return (
+    <View style={style}>""", 1),
+])
+
+open(TC + 'XLiteDraw.java', 'w', encoding='utf-8').write("""package com.xstreaming.touchcontrols;
+
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Typeface;
+
+final class XLiteDraw {
+    private static final Paint PAINT = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    private static Paint paint(Paint.Style style, int color, float width) {
+        PAINT.reset();
+        PAINT.setAntiAlias(true);
+        PAINT.setStyle(style);
+        PAINT.setColor(color);
+        PAINT.setStrokeWidth(width);
+        return PAINT;
+    }
+
+    // garis putih dengan tepi gelap tipis supaya tetap terbaca di layar terang
+    private static void outline(Canvas canvas, Path path, float density) {
+        canvas.drawPath(path, paint(Paint.Style.STROKE, 0x66000000, 4f * density));
+        canvas.drawPath(path, paint(Paint.Style.STROKE, 0xFFFFFFFF, 2f * density));
+    }
+
+    static void ring(Canvas canvas, float x, float y, float radius, boolean pressed, float density) {
+        if (pressed) {
+            canvas.drawCircle(x, y, radius, paint(Paint.Style.FILL, 0x66FFFFFF, 0f));
+        }
+        Path path = new Path();
+        path.addCircle(x, y, radius, Path.Direction.CW);
+        outline(canvas, path, density);
+    }
+
+    private static void text(Canvas canvas, String label, float x, float y, float size) {
+        Paint p = paint(Paint.Style.FILL, 0xFFFFFFFF, 0f);
+        p.setTextSize(size);
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTypeface(Typeface.DEFAULT_BOLD);
+        p.setShadowLayer(size * 0.15f, 0f, 0f, 0xFF000000);
+        canvas.drawText(label, x, y - (p.ascent() + p.descent()) / 2f, p);
+    }
+
+    private static String label(String name) {
+        if (name == null) {
+            return "";
+        }
+        switch (name.replace("control_button_", "")) {
+            case "lt": return "LT";
+            case "rt": return "RT";
+            case "lb": return "LB";
+            case "rb": return "RB";
+            case "a": return "A";
+            case "b": return "B";
+            case "x": return "X";
+            case "y": return "Y";
+            case "left_joystick_down": return "L3";
+            case "right_joystick_down": return "R3";
+            case "view": return "\\u29c9";
+            case "xbox": return "XBOX";
+            case "menu": return "\\u2630";
+            case "up": return "\\u2191";
+            case "down": return "\\u2193";
+            case "left": return "\\u2190";
+            case "right": return "\\u2192";
+            default: return "";
+        }
+    }
+
+    static void button(Canvas canvas, String name, int width, int height, boolean pressed, float density) {
+        float radius = Math.min(width, height) / 2f - 2f * density;
+        ring(canvas, width / 2f, height / 2f, radius, pressed, density);
+        String label = label(name);
+        text(canvas, label, width / 2f, height / 2f, radius * (label.length() > 2 ? 0.55f : 0.8f));
+    }
+
+    static void dpad(Canvas canvas, int width, int height,
+                     boolean up, boolean down, boolean left, boolean right, float density) {
+        float s = Math.min(width, height) - 4f * density;
+        float x = (width - s) / 2f;
+        float y = (height - s) / 2f;
+        float a = s / 3f;
+        Paint fill = paint(Paint.Style.FILL, 0x66FFFFFF, 0f);
+        if (up) canvas.drawRect(x + a, y, x + 2 * a, y + a, fill);
+        if (down) canvas.drawRect(x + a, y + 2 * a, x + 2 * a, y + s, fill);
+        if (left) canvas.drawRect(x, y + a, x + a, y + 2 * a, fill);
+        if (right) canvas.drawRect(x + 2 * a, y + a, x + s, y + 2 * a, fill);
+        Path path = new Path();
+        path.moveTo(x + a, y);
+        path.lineTo(x + 2 * a, y);
+        path.lineTo(x + 2 * a, y + a);
+        path.lineTo(x + s, y + a);
+        path.lineTo(x + s, y + 2 * a);
+        path.lineTo(x + 2 * a, y + 2 * a);
+        path.lineTo(x + 2 * a, y + s);
+        path.lineTo(x + a, y + s);
+        path.lineTo(x + a, y + 2 * a);
+        path.lineTo(x, y + 2 * a);
+        path.lineTo(x, y + a);
+        path.lineTo(x + a, y + a);
+        path.close();
+        outline(canvas, path, density);
+        float size = a * 0.6f;
+        text(canvas, "\\u2191", x + s / 2f, y + a / 2f, size);
+        text(canvas, "\\u2193", x + s / 2f, y + s - a / 2f, size);
+        text(canvas, "\\u2190", x + a / 2f, y + s / 2f, size);
+        text(canvas, "\\u2192", x + s - a / 2f, y + s / 2f, size);
+    }
+}
+""")
+
+SETTER = """
+    private boolean xlOutline = false;
+
+    public void setXlOutline(boolean value) {
+        xlOutline = value;
+        invalidate();
+    }
+
+    @Override
+    protected void onDraw(Canvas canvas) {
+        super.onDraw(canvas);
+"""
+ON_DRAW = '    @Override\n    protected void onDraw(Canvas canvas) {\n        super.onDraw(canvas);\n'
+D = 'getResources().getDisplayMetrics().density'
+patch(TC + 'ButtonView.java', [(ON_DRAW, SETTER + """        if (xlOutline) {
+            XLiteDraw.button(canvas, buttonName, getWidth(), getHeight(), buttonPressed, %s);
+            return;
+        }
+""" % D, 1)])
+patch(TC + 'DPadView.java', [(ON_DRAW, SETTER + """        if (xlOutline) {
+            XLiteDraw.dpad(canvas, getWidth(), getHeight(),
+                    activeDirections.contains(Direction.UP), activeDirections.contains(Direction.DOWN),
+                    activeDirections.contains(Direction.LEFT), activeDirections.contains(Direction.RIGHT),
+                    %s);
+            return;
+        }
+""" % D, 1)])
+patch(TC + 'AnalogStickView.java', [(ON_DRAW, SETTER + """        if (xlOutline) {
+            if (center != null) {
+                float density = %s;
+                XLiteDraw.ring(canvas, center.x, center.y, radius + handleRadius, false, density);
+                XLiteDraw.ring(canvas, center.x + handlePosition.x * radius,
+                        center.y + handlePosition.y * radius, handleRadius, true, density);
+            }
+            return;
+        }
+""" % D, 1)])
+for name in ('ButtonView', 'DPadView', 'AnalogStickView'):
+    sub(TC + name + 'Manager.java', r"(public class \w+ extends SimpleViewManager<\w+> \{\n)",
+        lambda m: m[1] + """
+    @com.facebook.react.uimanager.annotations.ReactProp(name = "xlOutline")
+    public void setXlOutline(%s view, boolean value) {
+        view.setXlOutline(value);
+    }
+""" % name)
+# ===== Tahap 5: opasitas per tombol dan skin PNG =====
+import os, zipfile
+skins = []
+if os.path.exists('skins.zip'):
+    res = 'android/app/src/main/res/drawable-nodpi/'
+    os.makedirs(res, exist_ok=True)
+    with zipfile.ZipFile('skins.zip') as z:
+        for item in z.namelist():
+            base = os.path.basename(item).lower()
+            if not re.fullmatch(r'(aksi|bahu|arah|stik|sistem|dpad)_[a-z0-9_]+\.png', base):
+                if base:
+                    print('::warning::skin dilewati (nama tidak sesuai):', item)
+                continue
+            open(res + 'xlskin_' + base, 'wb').write(z.read(item))
+            skins.append(base[:-4])
+else:
+    print('::warning::skins.zip tidak ada, build tanpa skin')
+open('src/components/XLSkins.ts', 'w', encoding='utf-8').write(
+    'export const SKINS: string[] = %s;\n' % sorted(set(skins)))
+print('SKIN:', len(skins))
+
+patch(E, [
+    ('  floating?: boolean;\n', '  floating?: boolean;\n  skin?: string;\n  alpha?: number;\n', 1),
+    ("import {ComboFace} from './XLite';", "import {ComboFace, XLSkin, XLButtonOptions} from './XLite';", 1),
+    ("<View style={{opacity: button.show === false ? 0.2 : button.ghost ? 0.5 : 1}}>",
+     "<View style={{opacity: button.show === false ? 0.2 : button.ghost ? 0.5 : button.alpha ?? 1}}>", 1),
+    ('{button.combo ? <ComboFace', '{button.skin ? <XLSkin button={button} /> : button.combo ? <ComboFace', 1),
+    # seluruh isi jendela bisa digulir
+    ('<ScrollView style={{maxHeight: 220}}>', '<View>', 1),
+    ('              </ScrollView>\n            </Card.Content>\n          </Card>',
+     """              </View>
+              <XLButtonOptions selected={selected} buttons={buttons}
+                setButtons={setButtons} onClose={() => setShowButtonModal(false)} />
+            </Card.Content>
+            </ScrollView>
+          </Card>""", 1),
+])
+sub(E, r"<Card>\s+<Card\.Content>\s+(?=\{\(\s)", lambda m: """<Card>
+            <ScrollView style={{maxHeight: Dimensions.get('window').height * 0.85}}>
+            <Card.Content>
+              """)
+patch(M, [
+    ("import {ComboFace} from '../components/XLite';", "import {ComboFace, XLSkin} from '../components/XLite';", 1),
+    ('{button.combo ? <ComboFace', '{button.skin ? <XLSkin button={button} /> : button.combo ? <ComboFace', 1),
+])
+
+patch(G, [('const o = button.ghost ? 0 : opacity;',
+           'const o = button.ghost ? 0 : button.alpha ?? opacity;', 1)])
+sub(G, r"(<DPadView\s+key=\{button\.id \?\? button\.name\}\n)",
+    lambda m: m[1] + "              {...({xlSkin: button.skin ?? ''} as any)}\n")
+sub(G, r"(<GamepadButton\s+key=\{button\.id \?\? button\.name\}\n)",
+    lambda m: m[1] + "              skin={button.skin}\n")
+patch(C + 'CustomGamepad/GamepadButton.tsx', [
+    ('  scale?: number;\n', '  scale?: number;\n  skin?: string;\n', 1),
+    ('  scale = 1,\n', '  scale = 1,\n  skin,\n', 1),
+    ('      buttonName={mappedButtonName}\n',
+     "      buttonName={mappedButtonName}\n      {...({xlSkin: skin ?? ''} as any)}\n", 1),
+])
+
+# gambar skin di sisi native
+patch(TC + 'XLiteDraw.java', [
+    ('import android.graphics.Canvas;\n', """import android.content.Context;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
+""", 1),
+    ('    static void ring(', """    static boolean skin(Context context, Canvas canvas, String name,
+                        int width, int height, float scale) {
+        if (name == null || name.isEmpty()) {
+            return false;
+        }
+        int id = context.getResources().getIdentifier(
+                "xlskin_" + name, "drawable", context.getPackageName());
+        if (id == 0) {
+            return false;
+        }
+        Drawable drawable = context.getDrawable(id);
+        int half = (int) (Math.min(width, height) * scale / 2f);
+        drawable.setBounds(width / 2 - half, height / 2 - half, width / 2 + half, height / 2 + half);
+        drawable.draw(canvas);
+        return true;
+    }
+
+    static void glow(Canvas canvas, float x, float y, float radius) {
+        canvas.drawCircle(x, y, radius, paint(Paint.Style.FILL, 0x66FFFFFF, 0f));
+    }
+
+    static void ring(""", 1),
+])
+FIELD = """    private String xlSkin = "";
+
+    public void setXlSkin(String value) {
+        xlSkin = value == null ? "" : value;
+        invalidate();
+    }
+
+    private boolean xlOutline = false;
+"""
+CALL = '        super.onDraw(canvas);\n        if (xlOutline) {\n'
+patch(TC + 'ButtonView.java', [
+    ('    private boolean xlOutline = false;\n', FIELD, 1),
+    (CALL, """        super.onDraw(canvas);
+        if (XLiteDraw.skin(getContext(), canvas, xlSkin, getWidth(), getHeight(),
+                buttonPressed ? 0.86f : 1f)) {
+            return;
+        }
+        if (xlOutline) {
+""", 1),
+])
+patch(TC + 'DPadView.java', [
+    ('    private boolean xlOutline = false;\n', FIELD, 1),
+    (CALL, """        super.onDraw(canvas);
+        if (XLiteDraw.skin(getContext(), canvas, xlSkin, getWidth(), getHeight(), 1f)) {
+            float w = getWidth();
+            float h = getHeight();
+            float r = Math.min(w, h) * 0.13f;
+            if (activeDirections.contains(Direction.UP)) XLiteDraw.glow(canvas, w / 2f, h * 0.18f, r);
+            if (activeDirections.contains(Direction.DOWN)) XLiteDraw.glow(canvas, w / 2f, h * 0.82f, r);
+            if (activeDirections.contains(Direction.LEFT)) XLiteDraw.glow(canvas, w * 0.18f, h / 2f, r);
+            if (activeDirections.contains(Direction.RIGHT)) XLiteDraw.glow(canvas, w * 0.82f, h / 2f, r);
+            return;
+        }
+        if (xlOutline) {
+""", 1),
+])
+for name in ('ButtonView', 'DPadView'):
+    sub(TC + name + 'Manager.java', r"(public class \w+ extends SimpleViewManager<\w+> \{\n)",
+        lambda m: m[1] + """
+    @com.facebook.react.uimanager.annotations.ReactProp(name = "xlSkin")
+    public void setXlSkin(%s view, String value) {
+        view.setXlSkin(value);
+    }
+""" % name)
 print('PATCH OK,', len(shaders), 'shader')
