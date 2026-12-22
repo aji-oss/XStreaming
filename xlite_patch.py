@@ -122,19 +122,23 @@ patch('src/pages/NativeStream.tsx', [
      "const video_format = touchMode ? '' : settings.video_format;", 1),
     ('enabled={!!settings.native_touch && !isInPictureInPicture}',
      'enabled={touchMode && !isInPictureInPicture}', 3),
-    ('if (isInPictureInPicture || !showVirtualGamepad) {',
-     'if (isInPictureInPicture || !showVirtualGamepad || touchMode) {', 1),
     ('      {renderVirtualGamepad()}\n', '''      {renderVirtualGamepad()}
 
       {!Platform.isTV && !loading && !isInPictureInPicture && (
         <View
           style={{position: 'absolute', top: 0, left: '50%', marginLeft: -24, zIndex: 20}}>
           <IconButton
-            icon={touchMode ? 'gamepad-variant' : 'gesture-tap'}
+            icon="gesture-tap"
             iconColor="#fff"
             size={24}
-            style={{opacity: 0.45}}
-            onPress={() => setTouchMode(value => !value)}
+            style={{opacity: touchMode ? 1 : 0.3}}
+            onPress={() => {
+              ToastAndroid.show(
+                touchMode ? 'Sentuhan native: MATI' : 'Sentuhan native: NYALA',
+                ToastAndroid.SHORT,
+              );
+              setTouchMode(!touchMode);
+            }}
           />
         </View>
       )}
@@ -144,12 +148,17 @@ patch('src/pages/NativeStream.tsx', [
 import glob
 
 XLITE = r"""import React from 'react';
-import {View, Text, StyleSheet, ScrollView, TouchableOpacity} from 'react-native';
+import {View, Text, StyleSheet, ScrollView, TouchableOpacity,
+  requireNativeComponent} from 'react-native';
 import Slider from '@react-native-community/slider';
 
 const short: any = {LeftTrigger: 'LT', RightTrigger: 'RT', LeftShoulder: 'LB',
   RightShoulder: 'RB', LeftThumb: 'L3', RightThumb: 'R3', DPadUp: '↑',
   DPadDown: '↓', DPadLeft: '←', DPadRight: '→'};
+
+// Area sentuh native: tiap area hanya menerima jarinya sendiri, walau jari lain
+// sedang menahan analog atau tombol.
+export const TouchArea: any = requireNativeComponent('XLiteTouchView');
 
 export const ComboFace = ({button}: any) => {
   const size = 60 * (button.scale ?? 1);
@@ -202,10 +211,22 @@ export const ComboButton = ({button, opacity, onPressIn, onPressOut}: any) => {
     run.current.timers.forEach(clearTimeout);
     release();
   }, []);
+  const finger = React.useRef<number | null>(null);
+  const touch = (e: any) => {
+    const t = e.nativeEvent;
+    if (t.type === 'down' && finger.current === null) {
+      finger.current = t.id;
+      start();
+    } else if (t.type === 'up' && t.id === finger.current) {
+      finger.current = null;
+      end();
+    }
+  };
   return (
-    <View onTouchStart={start} onTouchEnd={end} onTouchCancel={end}
+    <View
       style={{position: 'absolute', zIndex: 10, left: button.x, top: button.y, opacity}}>
       <ComboFace button={button} />
+      <TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />
     </View>
   );
 };
@@ -218,45 +239,36 @@ export const LookZone = ({sens, onMove}: any) => {
     clearTimeout(timer.current);
     stop();
   }, []);
-  const find = (e: any) =>
-    e.nativeEvent.changedTouches.find((t: any) => t.identifier === last.current?.id);
-  const end = (e: any) => {
-    if (find(e)) {
+  const touch = (e: any) => {
+    const t = e.nativeEvent;
+    if (t.type === 'down') {
+      if (!last.current) {
+        last.current = {id: t.id, x: t.x, y: t.y};
+      }
+      return;
+    }
+    if (!last.current || t.id !== last.current.id) {
+      return;
+    }
+    if (t.type === 'up') {
       last.current = null;
       clearTimeout(timer.current);
       stop();
+      return;
     }
+    const dx = t.x - last.current.x;
+    const dy = t.y - last.current.y;
+    const d = Math.hypot(dx, dy);
+    if (d < 0.3) {
+      return;
+    }
+    last.current = {id: t.id, x: t.x, y: t.y};
+    const power = Math.min(1, 0.2 + d * sens * 0.04);
+    onMove('right', {x: (dx / d) * power, y: (dy / d) * power});
+    clearTimeout(timer.current);
+    timer.current = setTimeout(stop, 60);
   };
-  return (
-    <View
-      style={StyleSheet.absoluteFill}
-      onTouchStart={e => {
-        const t: any = e.nativeEvent;
-        if (!last.current) {
-          last.current = {id: t.identifier, x: t.pageX, y: t.pageY};
-        }
-      }}
-      onTouchMove={e => {
-        const t: any = find(e);
-        if (!t) {
-          return;
-        }
-        const dx = t.pageX - last.current.x;
-        const dy = t.pageY - last.current.y;
-        const d = Math.hypot(dx, dy);
-        if (d < 0.3) {
-          return;
-        }
-        last.current = {id: t.identifier, x: t.pageX, y: t.pageY};
-        const power = Math.min(1, 0.2 + d * sens * 0.04);
-        onMove('right', {x: (dx / d) * power, y: (dy / d) * power});
-        clearTimeout(timer.current);
-        timer.current = setTimeout(stop, 60);
-      }}
-      onTouchEnd={end}
-      onTouchCancel={end}
-    />
-  );
+  return <TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />;
 };
 
 const rows = [
@@ -326,7 +338,7 @@ sub(G, r"  refreshKey\?: number;\n", "  refreshKey?: number;\n  lookOn?: boolean
 sub(G, r"  refreshKey = 0,\n", "  refreshKey = 0,\n  lookOn = false,\n")
 sub(G, r"\{opacity\},", "{opacity: o},", 4)
 patch(G, [('if (localSettings.virtual_gamepad_joystick === 1) {',
-           'if (button.floating ?? localSettings.virtual_gamepad_joystick === 1) {', 2)])
+           'if (!(button.name === \'RightStick\' && lookOn) && (button.floating ?? localSettings.virtual_gamepad_joystick === 1)) {', 2)])
 sub(G, r"(left: 0,\s+top: 0,\s+zIndex: 9,)", lambda m: m[1] + " opacity: button.ghost ? 0 : 1,")
 patch(G, [("        if (button.name === 'DPad') {", """        const o = button.ghost ? 0 : opacity;
         if (button.combo) {
@@ -335,25 +347,35 @@ patch(G, [("        if (button.name === 'DPad') {", """        const o = button.
               onPressIn={handlePressIn} onPressOut={handlePressOut} />
           );
         }
-        if (button.name === 'RightStick' && lookOn &&
-            (button.floating ?? localSettings.virtual_gamepad_joystick === 1)) {
-          return null;
-        }
         if (button.name === 'DPad') {""", 1)])
 
 V = C + 'VirtualGamepad.tsx'
 sub(V, r"  onStickMove,\n\}\) => \{", "  onStickMove,\n  lookOn = false,\n}: any) => {")
 sub(V, r"(right: 0,\s+top: 0,\s+zIndex: 9,)", lambda m: m[1] + " display: lookOn ? 'none' : 'flex',")
 
+sub(V, r"settings\.virtual_gamepad_joystick === 0 \?(?= \(\s+<View style=\{\[styles\.button, styles\.rightJs)",
+    "settings.virtual_gamepad_joystick === 0 || lookOn ?")
+
+# Ketajaman dibuat jauh lebih kuat
+S = 'android/app/src/main/assets/fsr/2.0/adaptive_sharpen_fragment.glsl'
+patch(S, [
+    ('* 0.65 * edgeWeight;', '* 1.6 * mix(0.6, 1.0, edgeWeight);', 1),
+    ('localMin - vec3(0.02), localMax + vec3(0.02)',
+     'localMin - vec3(0.02 + sharpness * 0.12), localMax + vec3(0.02 + sharpness * 0.12)', 1),
+])
+
 # Editor
 sub(E, r"(import GamepadButton from[^\n]*\n)", lambda m: m[1] + "import {ComboFace} from './XLite';\nimport {ScrollView} from 'react-native';\n")
 sub(E, r"  show\?: boolean;\n", "  show?: boolean;\n  ghost?: boolean;\n  floating?: boolean;\n  combo?: string[];\n  sequence?: boolean;\n")
 patch(E, [
-    ('  const handleReset = () => {', """  const [showCombo, setShowCombo] = React.useState(false);
+    ('  const [reloadKey, setReloadKey] = React.useState(Date.now());\n',
+     """  const [reloadKey, setReloadKey] = React.useState(Date.now());
+  const [showCombo, setShowCombo] = React.useState(false);
   const [picked, setPicked] = React.useState<string[]>([]);
   const [sequence, setSequence] = React.useState(false);
 
-  const change = (data: Partial<ButtonConfig>) =>
+""", 1),
+    ('  const handleReset = () => {', """  const change = (data: Partial<ButtonConfig>) =>
     setButtons(buttons.map(b =>
       (b.id ?? b.name) === currentButton ? {...b, ...data} : b));
 
@@ -561,5 +583,149 @@ for name, field, default in (('xlBrightness', 'xlBright', 0), ('xlContrast', 'xl
 """
 patch(J + 'oney/WebRTCModule/RTCFsrVideoViewManager.java', [
     ('    @ReactProp(name = "enhancementMode")', props + '    @ReactProp(name = "enhancementMode")', 1),
+])
+# ===== Tahap 3: sentuhan native bersama tombol, ukuran analog, preview editor =====
+# Layar sentuh native memakai area sentuh native
+T = 'src/components/NativeTouchOverlay.tsx'
+patch(T, [
+    ("import type {PointerWireData} from '../webrtc/Channel/Input';\n",
+     "import type {PointerWireData} from '../webrtc/Channel/Input';\nimport {TouchArea} from './XLite';\n", 1),
+])
+sub(T, r"    <View\s+style=\{styles\.overlay\}[\s\S]*?onTouchCancel=\{onTouchEnd\}\s+/>", """    <View
+      style={styles.overlay}
+      pointerEvents={enabled ? 'auto' : 'none'}
+      onLayout={onLayout}>
+      {enabled && (
+        <TouchArea
+          style={styles.overlay}
+          onXlTouch={(e: any) => {
+            const t = e.nativeEvent;
+            const event: any = {nativeEvent: {changedTouches: [
+              {identifier: t.id, locationX: t.x, locationY: t.y}]}};
+            emitChangedTouches(event, t.type === 'down' ? 'pointerdown'
+              : t.type === 'move' ? 'pointermove' : 'pointerup');
+          }}
+        />
+      )}
+    </View>""")
+
+# saat sentuhan native nyala, analog selalu tetap supaya layar tidak tertutup
+patch(N, [
+    ('          lookOn={lookOn}\n          refreshKey',
+     '          lookOn={lookOn}\n          fixed={touchMode}\n          refreshKey', 1),
+    ('          lookOn={lookOn}\n          opacity',
+     '          lookOn={lookOn || touchMode}\n          fixed={touchMode}\n          opacity', 1),
+])
+patch(V, [
+    ('  lookOn = false,\n}: any) => {', '  lookOn = false,\n  fixed = false,\n}: any) => {', 1),
+    ('settings.virtual_gamepad_joystick === 1 ? (', 'settings.virtual_gamepad_joystick === 1 && !fixed ? (', 2),
+    ('settings.virtual_gamepad_joystick === 0 ? (', 'settings.virtual_gamepad_joystick === 0 || fixed ? (', 1),
+])
+patch(G, [
+    ('  lookOn?: boolean;\n', '  lookOn?: boolean;\n  fixed?: boolean;\n', 1),
+    ('  lookOn = false,\n', '  lookOn = false,\n  fixed = false,\n', 1),
+    ("if (!(button.name === 'RightStick' && lookOn) && (", "if (!fixed && !(button.name === 'RightStick' && lookOn) && (", 2),
+])
+# ukuran analog tetap mengikuti slider
+sub(G, r"<View style=\{styles\.(leftJs|rightJs)\}>\s+<AnalogStick\s+style=\{styles\.analogStick\}\s+radius=\{140\}\s+handleRadius=\{80\}",
+    lambda m: """<View style={[styles.%s, {width: 120 * (button.scale ?? 1),
+                  height: 120 * (button.scale ?? 1), borderRadius: 60 * (button.scale ?? 1)}]}>
+                  <AnalogStick
+                    style={[styles.analogStick, {width: 200 * (button.scale ?? 1),
+                      height: 200 * (button.scale ?? 1), borderRadius: 100 * (button.scale ?? 1)}]}
+                    radius={140 * (button.scale ?? 1)}
+                    handleRadius={80 * (button.scale ?? 1)}""" % m[1], 2)
+
+for f in (E, M):
+    # slider ukuran juga untuk analog
+    sub(f, r"\{currentButton !== 'LeftStick' &&\s+currentButton !== 'RightStick' && \(", "{(")
+    sub(f, r"renderSize=\{100\}", "renderSize={120 * (button.scale ?? 1)}")
+    sub(f, r"setCurrentScale\(1\);", "setCurrentScale(button.scale || 1);")
+
+# ukuran tombol di editor disamakan dengan di dalam game
+patch('src/components/CustomGamepad/Button.tsx', [
+    ('  width = 40,\n  height = 40,', '  width = 50,\n  height = 50,', 1),
+    ('    width = 100;\n    height = 100;', '    width = 60;\n    height = 60;', 1),
+    ('    width = 80;\n    height = 80;', '    width = 60;\n    height = 60;', 1),
+])
+
+# komponen native area sentuh
+TC = J + 'xstreaming/touchcontrols/'
+open(TC + 'XLiteTouchView.java', 'w', encoding='utf-8').write("""package com.xstreaming.touchcontrols;
+
+import android.content.Context;
+import android.view.MotionEvent;
+import android.view.View;
+
+import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.ReactContext;
+import com.facebook.react.bridge.WritableMap;
+import com.facebook.react.uimanager.events.RCTEventEmitter;
+
+public class XLiteTouchView extends View {
+    public XLiteTouchView(Context context) {
+        super(context);
+    }
+
+    private void send(String type, MotionEvent event, int index) {
+        float density = getResources().getDisplayMetrics().density;
+        WritableMap data = Arguments.createMap();
+        data.putString("type", type);
+        data.putInt("id", event.getPointerId(index));
+        data.putDouble("x", event.getX(index) / density);
+        data.putDouble("y", event.getY(index) / density);
+        ((ReactContext) getContext()).getJSModule(RCTEventEmitter.class)
+                .receiveEvent(getId(), "topXlTouch", data);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            send("down", event, event.getActionIndex());
+        } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+            send("up", event, event.getActionIndex());
+        } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_CANCEL) {
+            for (int i = 0; i < event.getPointerCount(); i++) {
+                send(action == MotionEvent.ACTION_MOVE ? "move" : "up", event, i);
+            }
+        }
+        return true;
+    }
+}
+""")
+open(TC + 'XLiteTouchViewManager.java', 'w', encoding='utf-8').write("""package com.xstreaming.touchcontrols;
+
+import androidx.annotation.NonNull;
+
+import com.facebook.react.common.MapBuilder;
+import com.facebook.react.uimanager.SimpleViewManager;
+import com.facebook.react.uimanager.ThemedReactContext;
+
+import java.util.Map;
+
+public class XLiteTouchViewManager extends SimpleViewManager<XLiteTouchView> {
+    @NonNull
+    @Override
+    public String getName() {
+        return "XLiteTouchView";
+    }
+
+    @NonNull
+    @Override
+    protected XLiteTouchView createViewInstance(@NonNull ThemedReactContext context) {
+        return new XLiteTouchView(context);
+    }
+
+    @Override
+    public Map<String, Object> getExportedCustomDirectEventTypeConstants() {
+        return MapBuilder.<String, Object>builder()
+                .put("topXlTouch", MapBuilder.of("registrationName", "onXlTouch"))
+                .build();
+    }
+}
+""")
+patch(TC + 'ButtonViewPackage.java', [
+    ('new DPadViewManager()', 'new DPadViewManager(),\n            new XLiteTouchViewManager()', 1),
 ])
 print('PATCH OK,', len(shaders), 'shader')
