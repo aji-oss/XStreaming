@@ -24,11 +24,6 @@ jobs:
           rustup target add aarch64-linux-android
       - name: Build APK
         shell: bash
-        run: |
-          cd android
-          chmod +x gradlew
-          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --stacktrace 2>&1 | tee ../build.log
-      - name: Tanda tangani APK
         env:
           KS_B64: ${{ secrets.KEYSTORE_B64 }}
           KS_PASS: ${{ secrets.KEYSTORE_PASS }}
@@ -37,20 +32,23 @@ jobs:
           if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
             echo "$KS_B64" | base64 -d > "$KS"
           else
-            export KS_PASS=sementara123
+            echo "::warning::Secret kosong, pakai kunci sementara"
+            KS_PASS=sementara123
             keytool -genkeypair -storetype pkcs12 -keystore "$KS" -alias xlite -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KS_PASS" -keypass "$KS_PASS" -dname CN=xlite
           fi
-          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          mkdir out
-          for f in $(find android/app/build/outputs/apk -name '*.apk'); do
-            n=out/$(basename "$f")
-            $BT/zipalign -f -p 4 "$f" "$n"
-            $BT/apksigner sign --ks "$KS" --ks-type pkcs12 --ks-key-alias xlite --ks-pass env:KS_PASS --key-pass env:KS_PASS "$n"
-          done
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a \
+            -Pandroid.injected.signing.store.file="$KS" \
+            -Pandroid.injected.signing.store.password="$KS_PASS" \
+            -Pandroid.injected.signing.key.alias=xlite \
+            -Pandroid.injected.signing.key.password="$KS_PASS" \
+            --stacktrace 2>&1 | tee ../build.log
       - uses: actions/upload-artifact@v4
         with:
           name: xstreaming-apk
-          path: out/*.apk
+          path: android/app/build/outputs/apk/**/*.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
