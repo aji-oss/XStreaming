@@ -7,16 +7,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: {submodules: recursive}
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with: {distribution: temurin, java-version: '17'}
       - uses: actions/setup-node@v4
         with: {node-version: '20'}
       - name: Pasang dependensi
+        shell: bash
         env:
           YARN_ENABLE_IMMUTABLE_INSTALLS: 'false'
         run: |
+          P=patches/react-native-paper+5.12.5.patch
+          mv "$P" "$RUNNER_TEMP/paper.patch"
           corepack enable
           yarn install
+          patch -p1 --forward --fuzz=3 < "$RUNNER_TEMP/paper.patch" || echo "::warning::Patch react-native-paper gagal dipasang"
           rustup target add aarch64-linux-android
       - name: Build APK
         shell: bash
