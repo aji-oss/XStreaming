@@ -11,6 +11,8 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - uses: actions/setup-node@v4
         with: {node-version: '20'}
+      - name: Pasang patch xCloud Lite
+        run: python3 xlite_patch.py
       - name: Pasang dependensi
         shell: bash
         env:
