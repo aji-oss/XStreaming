@@ -1,0 +1,17 @@
+name: Ambil Kode
+on:
+  workflow_dispatch:
+jobs:
+  kode:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kode-xstreaming
+          path: |
+            src
+            android/app/src/main/java
+            android/app/src/main/res/layout
+            android/app/src/main/assets
+            package.json
