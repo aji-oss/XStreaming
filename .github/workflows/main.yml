@@ -1,0 +1,54 @@
+name: XLite Build
+on:
+  workflow_dispatch:
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: {submodules: recursive}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '17'}
+      - uses: actions/setup-node@v4
+        with: {node-version: '20'}
+      - name: Pasang dependensi
+        env:
+          YARN_ENABLE_IMMUTABLE_INSTALLS: 'false'
+        run: |
+          corepack enable
+          yarn install
+          rustup target add aarch64-linux-android
+      - name: Build APK
+        shell: bash
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease -PreactNativeArchitectures=arm64-v8a --stacktrace 2>&1 | tee ../build.log
+      - name: Tanda tangani APK
+        env:
+          KS_B64: ${{ secrets.KEYSTORE_B64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASS }}
+        run: |
+          KS="$RUNNER_TEMP/key.p12"
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            echo "$KS_B64" | base64 -d > "$KS"
+          else
+            export KS_PASS=sementara123
+            keytool -genkeypair -storetype pkcs12 -keystore "$KS" -alias xlite -keyalg RSA -keysize 2048 -validity 10000 -storepass "$KS_PASS" -keypass "$KS_PASS" -dname CN=xlite
+          fi
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          mkdir out
+          for f in $(find android/app/build/outputs/apk -name '*.apk'); do
+            n=out/$(basename "$f")
+            $BT/zipalign -f -p 4 "$f" "$n"
+            $BT/apksigner sign --ks "$KS" --ks-type pkcs12 --ks-key-alias xlite --ks-pass env:KS_PASS --key-pass env:KS_PASS "$n"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xstreaming-apk
+          path: out/*.apk
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: log-error
+          path: build.log
