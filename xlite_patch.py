@@ -2381,3 +2381,55 @@ patch('android/app/src/main/assets/fsr/2.0/adaptive_sharpen_fragment.glsl', [
     ('precision mediump float;', '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif', 1),
 ])
 print('PATCH TAHAP 12 OK')
+
+# ===== Tahap 13: slider kekuatan filter, slider grafik langsung diterapkan =====
+FS = 'android/app/src/main/assets/fsr/2.0/adaptive_sharpen_fragment.glsl'
+patch(FS, [
+    ('uniform float xlDeblock;\n', 'uniform float xlDeblock;\nuniform float xlPower;\n', 1),
+    # 50% = setelan asli Qualcomm
+    ('clamp(EdgeSharpness * finalY, minY, maxY)', 'clamp(EdgeSharpness * (0.5 + xlPower) * finalY, minY, maxY)', 1),
+    ('clamp(deltaY, -23.0 / 255.0, 23.0 / 255.0)', 'clamp(deltaY, -46.0 / 255.0 * xlPower, 46.0 / 255.0 * xlPower)', 1),
+    ('xlUp > 0.5 ? bicubic(uv, t) : sampleInput(uv);',
+     'xlUp > 0.5 ? clamp(mix(sampleInput(uv), bicubic(uv, t), xlPower * 2.0), 0.0, 1.0) : sampleInput(uv);', 1),
+    ('if (xlDeblock > 0.5) {', 'if (xlDeblock > 0.001) {', 1),
+    ('t * 1.5, 0.045)', 't * 1.5, 0.045 * xlDeblock)', 1),
+    ('0.018)', '0.018 * xlDeblock)', 1),
+])
+patch(J + 'xstreaming/fsr/FsrVideoProcessor.java', [
+    ('program.setFloatUniform("xlDeblock", xlDeblock);',
+     'program.setFloatUniform("xlDeblock", xlDeblock);\n            program.setFloatUniform("xlPower", xlPower);', 1),
+    ('    public static volatile float xlDeblock = 0f;\n',
+     '    public static volatile float xlDeblock = 0f;\n    public static volatile float xlPower = 0.5f;\n', 1),
+])
+patch(J + 'oney/WebRTCModule/RTCFsrVideoViewManager.java', [
+    ('    @ReactProp(name = \"enhancementMode\")', """    @ReactProp(name = \"xlPower\", defaultFloat = 0.5f)
+    public void set_xlPower(RTCFsrVideoView view, float value) {
+        com.xstreaming.fsr.FsrVideoProcessor.xlPower = value;
+    }
+
+    @ReactProp(name = \"enhancementMode\")""", 1),
+])
+patch(N, [
+    ('const xlDeblock = xl.xl_deblock ? 1 : 0;', 'const xlDeblock = (xl.xl_clean ?? 0) / 50;', 1),
+    ('{...{xlUpscale: xlUp, xlDeblock,', '{...{xlUpscale: xlUp, xlDeblock, xlPower: (xl.xl_power ?? 50) / 100,', 1),
+])
+sub(X, r"        <XLRow title=\"Deblock \+ Deband\"[\s\S]*?/>\n", lambda m: """        {!!settings.xl_up && (
+          <XLSlider live title="Kekuatan upscaler" min={0} max={100} def={50}
+            value={settings.xl_power ?? 50} onDone={(v: number) => onChange({xl_power: v})} />
+        )}
+        <XLSlider live title="Deblock + Deband" min={0} max={100} def={0}
+          value={settings.xl_clean ?? 0} onDone={(v: number) => onChange({xl_clean: v})} />
+""")
+patch(X, [
+    ("value, unit = '', onDone}: any) => {", "value, unit = '', onDone, live}: any) => {", 1),
+    ('  const last = React.useRef(value);\n', '  const last = React.useRef(value);\n  const sent = React.useRef(0);\n', 1),
+    # diterapkan selagi digeser, dibatasi agar tidak membebani
+    ("""    if (t.type === 'up') {
+      onDone(next);
+    }""", """    if (t.type === 'up' || (live && Date.now() - sent.current > 80)) {
+      sent.current = Date.now();
+      onDone(next);
+    }""", 1),
+    ('<XLSlider key={key} title={title}', '<XLSlider live key={key} title={title}', 1),
+])
+print('PATCH TAHAP 13 OK')
