@@ -1516,7 +1516,33 @@ patch(X, [
   const kind = props.button.wwm;
   const Special: any = kind === 'stick' ? WwmStick : kind === 'dpad' ? WwmDpad
     : kind === 'bow' ? WwmBow : PlainButton;
-  return <Special {...props} />;
+  if (kind === 'dash') {
+    return null; // sudah dihapus, buang juga dari layout lama
+  }
+  // fungsi tombol preset selalu ikut daftar terbaru, walau layout sudah tersimpan
+  const row = WWM.find(x => x[0] === kind);
+  const button = row ? {...props.button, combo: row[5], sequence: !!row[6]} : props.button;
+  const Shown: any = kind === 'release' ? WwmRelease : Special;
+  return <Shown {...props} button={button} />;
+};
+
+// Release hanya muncul selama mode panah aktif
+let aiming = false;
+const watchers = new Set<any>();
+const setAiming = (v: boolean) => {
+  aiming = v;
+  watchers.forEach(f => f(v));
+};
+const WwmRelease = (props: any) => {
+  const [show, setShow] = React.useState(aiming);
+  React.useEffect(() => {
+    watchers.add(setShow);
+    setShow(aiming);
+    return () => {
+      watchers.delete(setShow);
+    };
+  }, []);
+  return show ? <PlainButton {...props} /> : null;
 };
 
 // Satu tombol gamepad bisa ditahan beberapa tombol layar sekaligus (mis. LT saat membidik).
@@ -1562,8 +1588,8 @@ const WWM: any[] = [
   ['walk', 878, 886, 171, 170, ['LeftTrigger', 'LeftThumb'], true],
   ['light', 2170, 721, 180, 192, ['X']], ['charged', 2340, 490, 188, 126, ['Y']],
   ['deflect', 2200, 528, 125, 125, ['RightShoulder']],
-  ['block', 1712, 815, 168, 170, ['LeftShoulder']], ['dash', 1946, 750, 126, 125, ['B']],
-  ['jump', 2371, 631, 126, 299, ['A']], ['fly', 2061, 923, 304, 125, ['A']],
+  ['block', 1712, 815, 168, 170, ['LeftShoulder']],
+  ['jump', 2371, 631, 126, 299, ['B']], ['fly', 2061, 923, 304, 125, ['A']],
   ['lightness', 2016, 601, 182, 131, ['A']],
   ['mskill', 817, 582, 166, 175, ['RightTrigger']],
   ['ma', 1076, 582, 167, 175, ['RightTrigger', 'A'], true],
@@ -1700,17 +1726,22 @@ const WwmBow = ({button, opacity, onPressIn, onPressOut}: any) => {
     }
   };
   const touch = useFinger(() => {}, () => {});
-  React.useEffect(() => stop, []);
+  React.useEffect(() => () => {
+    stop();
+    setAiming(false);
+  }, []);
   const onTouch = (e: any) => {
     if (e.nativeEvent.type === 'down') {
       if (s.current.lt) {
         stop();
         setAim(false);
+        setAiming(false);
       } else {
         s.current.lt = true;
         hold('LeftTrigger', onPressIn);
         s.current.timers = [setTimeout(() => rt(true), 80), setTimeout(() => rt(false), 260)];
         setAim(true);
+        setAiming(true);
       }
     }
     touch(e);
@@ -1730,7 +1761,7 @@ patch(G, [('onPressIn={handlePressIn} onPressOut={handlePressOut} />',
            'onPressIn={handlePressIn} onPressOut={handlePressOut}\n              onStickMove={handleStickMove} />', 1)])
 patch(E, [
     ('XLToolbar} from', 'XLToolbar, wwmLayout} from', 1),
-    ('{buttons.map(button => {\n', '{buttons.map(button => {\n        if ((button as any).stub) {\n          return null;\n        }\n', 1),
+    ('{buttons.map(button => {\n', '{buttons.map(button => {\n        if ((button as any).stub || (button as any).wwm === "dash") {\n          return null;\n        }\n', 1),
     ('setButtons(defaultButtons.map(button => ({...button})));\n    setReloadKey',
      "setButtons(profileName === 'WWM' ? wwmLayout()\n      : defaultButtons.map(button => ({...button})));\n    setReloadKey", 1),
 ])
