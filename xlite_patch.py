@@ -2190,3 +2190,194 @@ sub(N, r"          if \(\n            remaining <= 5 \* 60 &&[\s\S]*?triggerPlay
 sub(N, r"      try \{\n        Vibration\.vibrate\(\[0, 250, 150, 250\]\);\n      \} catch \{\}\n      try \{\n        GamepadManager\.vibrate\([\s\S]*?\} catch \{\}\n",
     lambda m: '')
 print('PATCH TAHAP 11 OK')
+
+# ===== Tahap 12: perbaikan posisi sentuh, Bicubic, Deblock/Deband, gaya SGSR 1 =====
+# ukuran ruang sentuh ditentukan server (ServerMetadata), jangan ditimpa ukuran video
+patch(N, [("""        const input: any = webrtcClient.getChannelProcessor('input');
+        if (input) {
+          input._serverWidth = Number(size[1]);
+          input._serverHeight = Number(size[2]);
+        }
+""", '', 1)])
+
+patch(S.replace(S, 'android/app/src/main/assets/fsr/2.0/adaptive_sharpen_fragment.glsl'), [
+    ('void xlBase() {', """uniform float xlUp;
+uniform float xlDeblock;
+
+vec3 bicubic(vec2 uv, vec2 t) {
+    vec2 p = uv / t;
+    vec2 c = floor(p - 0.5) + 0.5;
+    vec2 f = p - c;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 a = (c - 1.0) * t;
+    vec2 m = (c + w2 / w12) * t;
+    vec2 b = (c + 2.0) * t;
+    vec3 sum =
+        sampleInput(vec2(a.x, a.y)) * w0.x * w0.y + sampleInput(vec2(m.x, a.y)) * w12.x * w0.y +
+        sampleInput(vec2(b.x, a.y)) * w3.x * w0.y + sampleInput(vec2(a.x, m.y)) * w0.x * w12.y +
+        sampleInput(vec2(m.x, m.y)) * w12.x * w12.y + sampleInput(vec2(b.x, m.y)) * w3.x * w12.y +
+        sampleInput(vec2(a.x, b.y)) * w0.x * w3.y + sampleInput(vec2(m.x, b.y)) * w12.x * w3.y +
+        sampleInput(vec2(b.x, b.y)) * w3.x * w3.y;
+    return clamp(sum, 0.0, 1.0);
+}
+
+// Snapdragon Game Super Resolution 1 (sgsr1_shader_mobile.frag, mode RGBA)
+// Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
+// SPDX-License-Identifier: BSD-3-Clause
+// Disesuaikan: textureGather (ES 3.1) diganti 4 pembacaan, input video Android.
+#define EdgeThreshold 8.0/255.0
+#define EdgeSharpness 2.0
+
+float fastLanczos2(float x) {
+    float wA = x - 4.0;
+    float wB = x * wA - wA;
+    wA *= wA;
+    return wB * wA;
+}
+
+vec2 weightY(float dx, float dy, float c, float std) {
+    float x = ((dx * dx) + (dy * dy)) * 0.55 + clamp(abs(c) * std, 0.0, 1.0);
+    float w = fastLanczos2(x);
+    return vec2(w, w * c);
+}
+
+// urutan hasil sama dengan textureGather: x=(0,1) y=(1,1) z=(1,0) w=(0,0)
+vec4 gatherG(vec2 uv, vec2 t) {
+    vec2 o = (floor(uv / t - 0.5) + 0.5) * t;
+    return vec4(sampleInput(o + vec2(0.0, t.y)).g, sampleInput(o + t).g,
+                sampleInput(o + vec2(t.x, 0.0)).g, sampleInput(o).g);
+}
+
+vec3 sgsr(vec2 uv, vec2 t) {
+    vec4 color;
+    color.xyz = sampleInput(uv);
+
+    vec2 imgCoord = (uv / t) + vec2(-0.5, 0.5);
+    vec2 imgCoordPixel = floor(imgCoord);
+    vec2 coord = imgCoordPixel * t;
+    vec2 pl = imgCoord - imgCoordPixel;
+    vec4 left = gatherG(coord, t);
+
+    float edgeVote = abs(left.z - left.y) + abs(color.y - left.y) + abs(color.y - left.z);
+    if (edgeVote > EdgeThreshold) {
+        coord.x += t.x;
+
+        vec4 right = gatherG(coord + vec2(t.x, 0.0), t);
+        vec4 upDown;
+        upDown.xy = gatherG(coord + vec2(0.0, -t.y), t).wz;
+        upDown.zw = gatherG(coord + vec2(0.0, t.y), t).yx;
+
+        float mean = (left.y + left.z + right.x + right.w) * 0.25;
+        left = left - vec4(mean);
+        right = right - vec4(mean);
+        upDown = upDown - vec4(mean);
+        color.w = color.y - mean;
+
+        float sum = (((((abs(left.x) + abs(left.y)) + abs(left.z)) + abs(left.w)) +
+            (((abs(right.x) + abs(right.y)) + abs(right.z)) + abs(right.w))) +
+            (((abs(upDown.x) + abs(upDown.y)) + abs(upDown.z)) + abs(upDown.w)));
+        float std = 2.181818 / sum;
+
+        vec2 aWY = weightY(pl.x, pl.y + 1.0, upDown.x, std);
+        aWY += weightY(pl.x - 1.0, pl.y + 1.0, upDown.y, std);
+        aWY += weightY(pl.x - 1.0, pl.y - 2.0, upDown.z, std);
+        aWY += weightY(pl.x, pl.y - 2.0, upDown.w, std);
+        aWY += weightY(pl.x + 1.0, pl.y - 1.0, left.x, std);
+        aWY += weightY(pl.x, pl.y - 1.0, left.y, std);
+        aWY += weightY(pl.x, pl.y, left.z, std);
+        aWY += weightY(pl.x + 1.0, pl.y, left.w, std);
+        aWY += weightY(pl.x - 1.0, pl.y - 1.0, right.x, std);
+        aWY += weightY(pl.x - 2.0, pl.y - 1.0, right.y, std);
+        aWY += weightY(pl.x - 2.0, pl.y, right.z, std);
+        aWY += weightY(pl.x - 1.0, pl.y, right.w, std);
+
+        float finalY = aWY.y / aWY.x;
+
+        float maxY = max(max(left.y, left.z), max(right.x, right.w));
+        float minY = min(min(left.y, left.z), min(right.x, right.w));
+        finalY = clamp(EdgeSharpness * finalY, minY, maxY);
+
+        float deltaY = finalY - color.w;
+        deltaY = clamp(deltaY, -23.0 / 255.0, 23.0 / 255.0);
+
+        color.xyz = clamp(color.xyz + deltaY, 0.0, 1.0);
+    }
+    return color.xyz;
+}
+
+// rata-ratakan hanya titik yang warnanya hampir sama, jadi tepi tetap tajam
+vec3 smoothNear(vec3 base, vec2 uv, vec2 r, float limit) {
+    vec3 sum = base;
+    float n = 1.0;
+    for (int i = 0; i < 4; i++) {
+        vec2 d = i == 0 ? vec2(r.x, 0.0) : i == 1 ? vec2(-r.x, 0.0)
+            : i == 2 ? vec2(0.0, r.y) : vec2(0.0, -r.y);
+        vec3 s = sampleInput(uv + d);
+        vec3 diff = abs(s - base);
+        float keep = step(max(diff.r, max(diff.g, diff.b)), limit);
+        sum += s * keep;
+        n += keep;
+    }
+    return sum / n;
+}
+
+vec3 xlSample(vec2 uv, vec2 t) {
+    vec3 c = xlUp > 1.5 ? sgsr(uv, t) : xlUp > 0.5 ? bicubic(uv, t) : sampleInput(uv);
+    if (xlDeblock > 0.5) {
+        c = smoothNear(c, uv, t * 1.5, 0.045);
+        float noise = fract(sin(dot(uv, vec2(12.9898, 78.233))) * 437.585);
+        c = smoothNear(c, uv, t * (6.0 + noise * 10.0), 0.018) + (noise - 0.5) / 255.0;
+    }
+    return c;
+}
+
+void xlBase() {""", 1),
+    ('vec3 center = sampleInput(vTexCoord);', 'vec3 center = xlSample(vTexCoord, texel);', 1),
+])
+
+patch(J + 'xstreaming/fsr/FsrVideoProcessor.java', [
+    ('program.setFloatUniform("sharpness", mobileSharpness * strengthScale);',
+     'program.setFloatUniform("sharpness", mobileSharpness * strengthScale);\n'
+     '            program.setFloatUniform("xlUp", xlUp);\n'
+     '            program.setFloatUniform("xlDeblock", xlDeblock);', 1),
+    ('    public static volatile float xlSat = 1f;\n',
+     '    public static volatile float xlSat = 1f;\n'
+     '    public static volatile float xlUp = 0f;\n'
+     '    public static volatile float xlDeblock = 0f;\n', 1),
+])
+more = ''
+for name, field in (('xlUpscale', 'xlUp'), ('xlDeblock', 'xlDeblock')):
+    more += f"""    @ReactProp(name = \"{name}\", defaultFloat = 0f)
+    public void set_{name}(RTCFsrVideoView view, float value) {{
+        com.xstreaming.fsr.FsrVideoProcessor.{field} = value;
+    }}
+
+"""
+patch(J + 'oney/WebRTCModule/RTCFsrVideoViewManager.java', [
+    ('    @ReactProp(name = \"enhancementMode\")', more + '    @ReactProp(name = \"enhancementMode\")', 1),
+])
+
+patch(N, [
+    ('const xlSat = xl.xl_sat2 ?? 50;', 'const xlSat = xl.xl_sat2 ?? 50;\n  const xlUp = xl.xl_up ?? 0;\n  const xlDeblock = xl.xl_deblock ? 1 : 0;\n  const xlFilter = xlUp > 0 || xlDeblock > 0;', 1),
+    ('xlSharp > 0 || xlBright !== 50', 'xlFilter || xlSharp > 0 || xlBright !== 50', 1),
+    ('fsrSharpness={xlSharp > 0 ? xlSharp / 5 : fsrSharpness}',
+     'fsrSharpness={xlSharp > 0 || xlFilter ? xlSharp / 5 : fsrSharpness}', 1),
+    ("enhancementMode={xlSharp > 0 ? 'sharp' : imageEnhancementMode}",
+     "enhancementMode={xlSharp > 0 || xlFilter ? 'sharp' : imageEnhancementMode}", 1),
+    ('{...{xlBrightness:', '{...{xlUpscale: xlUp, xlDeblock, xlBrightness:', 1),
+])
+patch(X, [('        <XLRow title="Rasio aspek"', """        <XLRow title="Upscaler" value={['Mati', 'Bicubic', 'SGSR 1'][settings.xl_up ?? 0]}
+          on={!!settings.xl_up} onPress={() => onChange({xl_up: ((settings.xl_up ?? 0) + 1) % 3})} />
+        <XLRow title="Deblock + Deband" value={onOff(!!settings.xl_deblock)}
+          on={!!settings.xl_deblock}
+          onPress={() => onChange({xl_deblock: !settings.xl_deblock})} />
+        <XLRow title="Rasio aspek\"""", 1)])
+# mediump di GPU Mali tidak cukup teliti untuk menghitung posisi piksel
+patch('android/app/src/main/assets/fsr/2.0/adaptive_sharpen_fragment.glsl', [
+    ('precision mediump float;', '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif', 1),
+])
+print('PATCH TAHAP 12 OK')
