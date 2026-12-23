@@ -2433,3 +2433,70 @@ patch(X, [
     ('<XLSlider key={key} title={title}', '<XLSlider live key={key} title={title}', 1),
 ])
 print('PATCH TAHAP 13 OK')
+
+# ===== Tahap 14: slider langsung di native, ketajaman penuh 0-100 =====
+V = TC + 'XLiteTouchView.java'
+patch(V, [
+    ('    public boolean onTouchEvent(MotionEvent event) {\n', '''    public boolean onTouchEvent(MotionEvent event) {
+        if (xlKey != null && getWidth() > 0) {
+            float ratio = Math.max(0f, Math.min(1f, event.getX() / getWidth()));
+            float v = xlMin + ratio * (xlMax - xlMin);
+            if (Math.abs(v - xlDef) <= (xlMax - xlMin) * 0.05f) {
+                v = xlDef;
+            }
+            com.xstreaming.fsr.FsrVideoProcessor.xlLive(xlKey, Math.round(v));
+        }
+''', 1),
+])
+patch(V, [('    @Override\n    public boolean onTouchEvent', '''    String xlKey;
+    float xlMin;
+    float xlMax;
+    float xlDef;
+
+    @Override
+    public boolean onTouchEvent''', 1)])
+props = '    @ReactProp(name = "xlKey")\n    public void setXlKey(XLiteTouchView view, String value) {\n        view.xlKey = value;\n    }\n\n'
+for p_name, field in (('xlMin', 'xlMin'), ('xlMax', 'xlMax'), ('xlDef', 'xlDef')):
+    props += f'    @ReactProp(name = "{p_name}")\n    public void set_{field}(XLiteTouchView view, float value) {{\n        view.{field} = value;\n    }}\n\n'
+patch(TC + 'XLiteTouchViewManager.java', [
+    ('import com.facebook.react.uimanager.ThemedReactContext;\n',
+     'import com.facebook.react.uimanager.ThemedReactContext;\nimport com.facebook.react.uimanager.annotations.ReactProp;\n', 1),
+    ('    @Override\n    public Map<String, Object>', props + '    @Override\n    public Map<String, Object>', 1),
+])
+P = J + 'xstreaming/fsr/FsrVideoProcessor.java'
+patch(P, [
+    ('    public static volatile float xlPower = 0.5f;\n', '''    public static volatile float xlPower = 0.5f;
+    public static volatile float xlSharpLive = -1f;
+
+    public static void xlLive(String key, float v) {
+        switch (key) {
+            case "xl_sharp": xlSharpLive = v / 50f; break;
+            case "xl_bright2": xlBright = (v - 50f) / 100f; break;
+            case "xl_contrast2": xlContrast = 1f + (v - 50f) / (v > 50f ? 50f : 100f); break;
+            case "xl_sat2": xlSat = v / 50f; break;
+            case "xl_power": xlPower = v / 100f; break;
+            case "xl_clean": xlDeblock = v / 50f; break;
+            default: break;
+        }
+    }
+''', 1),
+    ('program.setFloatUniform("sharpness", mobileSharpness * strengthScale);',
+     'program.setFloatUniform("sharpness",\n                    (xlSharpLive >= 0f ? xlSharpLive : mobileSharpness) * strengthScale);', 1),
+    ('        mobileSharpness = clamped;\n', '        mobileSharpness = clamped;\n        xlSharpLive = -1f;\n', 1),
+])
+
+patch(X, [
+    ("if (t.type === 'up' || (live && Date.now() - sent.current > 80)) {", "if (t.type === 'up') {", 1),
+    ('<TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />\n      </View>\n    </View>\n  );\n};\n\nconst XLRow',
+     '<TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch}\n          {...{xlKey: live, xlMin: min, xlMax: max, xlDef: def}} />\n      </View>\n    </View>\n  );\n};\n\nconst XLRow', 1),
+    ('<XLSlider live key={key}', '<XLSlider live={key} key={key}', 1),
+    ('<XLSlider live title="Kekuatan upscaler"', '<XLSlider live="xl_power" title="Kekuatan upscaler"', 1),
+    ('<XLSlider live title="Deblock + Deband"', '<XLSlider live="xl_clean" title="Deblock + Deband"', 1),
+])
+patch(N, [
+    # nilai 0-100 dipetakan ke 0-2 milik shader (sebelumnya sudah mentok di 10)
+    ('xlSharp / 5 : fsrSharpness', 'xlSharp / 50 : fsrSharpness', 1),
+    # jalur filter disiapkan selama panel terbuka supaya geseran pertama langsung terlihat
+    ('const xlFilter = xlUp > 0 || xlDeblock > 0;', 'const xlFilter = xlUp > 0 || xlDeblock > 0 || xlPanel;', 1),
+])
+print('PATCH TAHAP 14 OK')
