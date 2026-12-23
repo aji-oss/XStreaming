@@ -2134,3 +2134,59 @@ patch('src/pages/Settings.tsx', [
     ('  cardSummary: {\n    lineHeight: 19,\n', "  cardSummary: {\n    fontFamily: 'xl_regular',\n    lineHeight: 18,\n    opacity: 0.7,\n", 1),
 ])
 print('PATCH TAHAP 9 OK')
+
+# ===== Tahap 10: sentuhan di tepi layar, rasio aspek di dalam game, kontras lebih kuat =====
+patch(X, [('        <Text style={ui.section}>KONTROL</Text>\n', """        <XLRow title="Rasio aspek"
+          value={ASPECTS[Math.max(0, ASPECTS.findIndex(a => a[0] === (settings.video_format || '')))][1]}
+          onPress={() => {
+            const i = ASPECTS.findIndex(a => a[0] === (settings.video_format || ''));
+            onChange({video_format: ASPECTS[(i + 1) % ASPECTS.length][0]});
+          }} />
+        <Text style={ui.section}>KONTROL</Text>
+""", 1),
+    ('const font = {', """const ASPECTS = [['', 'Asli'], ['Stretch', 'Stretch'], ['Zoom', 'Zoom'], ['16:10', '16:10'],
+  ['18:9', '18:9'], ['20:9', '20:9'], ['21:9', '21:9'], ['4:3', '4:3']];
+const font = {""", 1),
+])
+# sentuhan di luar perkiraan area video dijepit ke tepi, bukan dibuang
+patch(O, [("      if (type === 'pointerdown' && !isInside) {\n        return null;\n      }\n", '', 1)])
+patch(N, [
+    # ukuran video dibaca di mode sentuh apa pun, dicoba cepat sampai dapat
+    ("""    if (!touchMode || !(settings as any).xl_wide) {
+      xlVideo.aspect = 16 / 9;
+      return;
+    }
+    read();
+    const timer = setInterval(read, 5000);
+    return () => clearInterval(timer);""", """    if (!touchMode) {
+      return;
+    }
+    read();
+    let count = 0;
+    const timer = setInterval(() => {
+      count += 1;
+      if (count <= 10 || count % 10 === 0) {
+        read();
+      }
+    }, 1000);
+    return () => clearInterval(timer);""", 1),
+    # 50 = normal; ke atas sampai 2x, ke bawah sampai 0,5x
+    ('xlContrast: 1 + (xlContrast - 50) / 100,',
+     'xlContrast: 1 + (xlContrast - 50) / (xlContrast > 50 ? 50 : 100),', 1),
+])
+print('PATCH TAHAP 10 OK')
+
+# ===== Tahap 11: peringatan waktu hanya di 2 menit terakhir, tanpa getaran =====
+sub(N, r"          if \(\n            remaining <= 5 \* 60 &&[\s\S]*?triggerPlaytimeReminder\(60\);\n          \}\n",
+    lambda m: """          if (
+            remaining <= 2 * 60 &&
+            remaining > 0 &&
+            !hasReminded5MinRef.current
+          ) {
+            hasReminded5MinRef.current = true;
+            triggerPlaytimeReminder(2);
+          }
+""")
+sub(N, r"      try \{\n        Vibration\.vibrate\(\[0, 250, 150, 250\]\);\n      \} catch \{\}\n      try \{\n        GamepadManager\.vibrate\([\s\S]*?\} catch \{\}\n",
+    lambda m: '')
+print('PATCH TAHAP 11 OK')
