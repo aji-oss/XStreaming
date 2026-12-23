@@ -1502,7 +1502,7 @@ if not os.path.exists('wwm.zip'):
     raise SystemExit('PATCH GAGAL: wwm.zip belum di-upload ke halaman utama repo')
 os.makedirs('android/app/src/main/res/drawable-nodpi', exist_ok=True)
 with zipfile.ZipFile('wwm.zip') as z:
-    for item in z.namelist():
+    for item in [n for n in z.namelist() if n.endswith('.png')]:
         open('android/app/src/main/res/drawable-nodpi/xlskin_' + item, 'wb').write(z.read(item))
 
 patch(X, [
@@ -1788,3 +1788,349 @@ patch(N, [
      "onClose={() => setXlPanel(false)}\n          onPreset={toggleWwm} presetOn={xl.custom_virtual_gamepad === 'WWM'} />", 1),
 ])
 print('PATCH TAHAP 7 OK')
+
+# ===== Tahap 8: ikon dikunci, rasio di mode sentuh, layar lebar, kamera saat tombol ditahan =====
+S = 'src/common/streamDimensions.ts'
+O = 'src/components/NativeTouchOverlay.tsx'
+
+patch(X, [
+    ("['lightness', 2016, 601, 182, 131, ['A']],", "", 1),
+    ("if (kind === 'dash') {", "if (kind === 'dash' || kind === 'lightness') {", 1),
+    # ikon hanya bisa dipindah lewat tombol Pindahkan
+    ("const useDrag = (saved: any, def: any, onSave?: any, onTap?: any) => {",
+     "const useDrag = (saved: any, def: any, onSave?: any, onTap?: any,\n  movable = true, onHold?: any) => {", 1),
+    ("grab.current = {id: t.id, px: t.px, py: t.py, ...cur.current, moved: false};",
+     """grab.current = {id: t.id, px: t.px, py: t.py, ...cur.current, moved: false};
+        const mine: any = grab.current;
+        if (!movable && onHold) {
+          mine.timer = setTimeout(() => {
+            mine.held = true;
+            onHold();
+          }, 500);
+        }""", 1),
+    ("g.moved = g.moved || Math.hypot(dx, dy) > 8;",
+     "g.moved = g.moved || (movable && Math.hypot(dx, dy) > 8);", 1),
+    ("""      grab.current = null;
+      if (g.moved) {
+        onSave?.(cur.current);
+      } else {""", """      grab.current = null;
+      clearTimeout(g.timer);
+      if (g.moved) {
+        onSave?.(cur.current);
+      } else if (!g.held) {""", 1),
+    ("requireNativeComponent, Dimensions} from", "requireNativeComponent, Dimensions} from", 1),
+    ("      {rows.map(", """      <TouchableOpacity style={styles.btn}
+        onPress={() => onChange({xl_wide: !settings.xl_wide})}>
+        <Text style={styles.label}>
+          Layar lebar (eksperimen): {settings.xl_wide ? 'NYALA' : 'MATI'}
+        </Text>
+        <Text style={styles.label}>berlaku setelah masuk game lagi</Text>
+      </TouchableOpacity>
+      {rows.map(""", 1),
+])
+sub(X, r"export const XLIcon = [\s\S]*?\n};\n", lambda m: """export const XLIcon = ({saved, offset, onSave, onTap, children}: any) => {
+  const screen = Dimensions.get('screen');
+  const def = {x: screen.width / 2 + offset, y: 0};
+  // 0 = biasa, 1 = tawaran Pindahkan, 2 = sedang dipindah
+  const [mode, setMode] = React.useState(0);
+  React.useEffect(() => {
+    if (mode !== 1) {
+      return;
+    }
+    const timer = setTimeout(() => setMode(0), 4000);
+    return () => clearTimeout(timer);
+  }, [mode]);
+  const {at, touch} = useDrag(saved, def,
+    (p: any) => {
+      setMode(0);
+      onSave(p);
+    },
+    () => (mode === 0 ? onTap() : setMode(0)),
+    mode === 2, () => setMode(1));
+  const above = at.y > screen.height / 2;
+  return (
+    <View pointerEvents="box-none" style={{position: 'absolute', left: at.x - 36,
+      top: above ? at.y - 40 : at.y, width: 120, height: 88, zIndex: 20}}>
+      <View style={{position: 'absolute', left: 36, top: above ? 40 : 0, width: 48,
+        height: 48, alignItems: 'center', justifyContent: 'center', borderRadius: 24,
+        borderWidth: mode === 2 ? 2 : 0, borderColor: '#fff'}}>
+        <View pointerEvents="none">{children}</View>
+        <TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />
+      </View>
+      {mode > 0 && (
+        <TouchableOpacity style={[styles.grip, {position: 'absolute', left: 0, width: 120,
+          top: above ? 0 : 50}]} onPress={() => setMode(2)}>
+          <Text style={styles.label}>{mode === 1 ? 'Pindahkan' : 'Geser ikon'}</Text>
+        </TouchableOpacity>
+      )}
+    </View>
+  );
+};
+""")
+patch(E, [('wwm === "dash") {', 'wwm === "dash" || (button as any).wwm === "lightness") {', 1)])
+
+patch(S, [
+    ('export function streamDimensions(', """import {Dimensions} from 'react-native';
+import {getSettings} from '../store/settingStore';
+
+// rasio gambar yang benar-benar diterima, dipakai untuk memetakan sentuhan
+export const xlVideo = {aspect: 16 / 9};
+
+export function streamDimensions(""", 1),
+    ('const width = (height * 16) / 9;', """const screen = Dimensions.get('screen');
+  const aspect = (getSettings() as any).xl_wide
+    ? Math.max(screen.width, screen.height) / Math.min(screen.width, screen.height)
+    : 16 / 9;
+  const width = Math.round((height * aspect) / 2) * 2;""", 1),
+])
+
+patch(O, [
+    ("import {TouchArea} from './XLite';", "import {TouchArea} from './XLite';\nimport {xlVideo} from '../common/streamDimensions';", 1),
+    ("const STREAM_ASPECT_RATIO = 16 / 9;\n", "", 1),
+    ("      const pointerId = Math.max(0, Math.floor(Number(touch.identifier ?? 0)));\n      const localX",
+     "      const videoRect = resolveVideoRect(layout.width, layout.height, videoFormat);\n"
+     "      const pointerId = Math.max(0, Math.floor(Number(touch.identifier ?? 0)));\n      const localX", 1),
+    ("[enabled, onPointerInput, videoRect],", "[enabled, onPointerInput, layout, videoFormat],", 1),
+])
+sub(O, r"  const videoRect = React\.useMemo\([\s\S]*?\);\n\n", lambda m: '')
+sub(O, r"  if \(videoFormat === 'Zoom'\) \{[\s\S]*?\n};\n", lambda m: """  if (videoFormat === 'Stretch') {
+    return {x: 0, y: 0, width, height};
+  }
+  const [w, h] = (videoFormat || '').split(':').map(Number);
+  const target = w > 0 && h > 0 ? w / h : xlVideo.aspect;
+  // Zoom memenuhi layar (terpotong), selain itu pas di dalam layar
+  const byHeight = (width / height > target) !== (videoFormat === 'Zoom');
+  const fw = byHeight ? height * target : width;
+  const fh = byHeight ? height : width / target;
+  return {x: (width - fw) / 2, y: (height - fh) / 2, width: fw, height: fh};
+};
+""")
+
+patch(N, [
+    ("const video_format = touchMode ? '' : settings.video_format;", """const video_format = settings.video_format;
+
+  React.useEffect(() => {
+    const read = () => {
+      webrtcClient?.getStreamState?.().then((res: any) => {
+        const size = /(\\d{3,})\\D+(\\d{3,})/.exec(res?.resolution || '');
+        if (!size) {
+          return;
+        }
+        xlVideo.aspect = Number(size[1]) / Number(size[2]);
+        const input: any = webrtcClient.getChannelProcessor('input');
+        if (input) {
+          input._serverWidth = Number(size[1]);
+          input._serverHeight = Number(size[2]);
+        }
+      }).catch(() => {});
+    };
+    if (!touchMode || !(settings as any).xl_wide) {
+      xlVideo.aspect = 16 / 9;
+      return;
+    }
+    read();
+    const timer = setInterval(read, 5000);
+    return () => clearInterval(timer);
+  }, [touchMode, webrtcClient, (settings as any).xl_wide]);""", 1),
+    ('  const walking = React.useRef(false);\n',
+     '  const walking = React.useRef(false);\n  const xlHeld = React.useRef(new Set<string>());\n', 1),
+    ('<LookGate walking={walking}',
+     '<LookGate walking={{get current() {\n          return walking.current || xlHeld.current.size > 0;\n        }}}', 1),
+    ("wwmLayout} from '../components/XLite';",
+     "wwmLayout} from '../components/XLite';\nimport {xlVideo} from '../common/streamDimensions';", 1),
+])
+for fn, verb in (('handleButtonPressIn', 'add'), ('handleButtonPressOut', 'delete')):
+    sub(N, r"(const %s = name => \{\n\s+const names = Array\.isArray\(name\) \? name : \[name\];\n)" % fn,
+        lambda m: m[1] + "    names.forEach(n => xlHeld.current.%s(n));\n" % verb)
+print('PATCH TAHAP 8 OK')
+
+# ===== Tahap 9: panel baru, titik default di slider, tombol sembunyikan, halaman setting =====
+os.makedirs('android/app/src/main/assets/fonts', exist_ok=True)
+with zipfile.ZipFile('wwm.zip') as z:
+    for f in ('xl_regular.ttf', 'xl_medium.ttf'):
+        open('android/app/src/main/assets/fonts/' + f, 'wb').write(z.read('fonts/' + f))
+
+sub(X, r"export const XLitePanel = [\s\S]*?\n};\n", lambda m: """// Slider sendiri: ada titik di posisi default dan nilainya "menempel" di situ
+const XLSlider = ({title, min, max, def, value, unit = '', onDone}: any) => {
+  const [v, setV] = React.useState(value);
+  const width = React.useRef(1);
+  const last = React.useRef(value);
+  React.useEffect(() => {
+    setV(value);
+    last.current = value;
+  }, [value]);
+  const touch = (e: any) => {
+    const t = e.nativeEvent;
+    let next = min + Math.max(0, Math.min(1, t.x / width.current)) * (max - min);
+    if (def !== undefined && Math.abs(next - def) <= (max - min) * 0.05) {
+      next = def;
+    }
+    next = Math.round(next);
+    if (next !== last.current) {
+      if (next === def) {
+        Vibration.vibrate(20);
+      }
+      last.current = next;
+      setV(next);
+    }
+    if (t.type === 'up') {
+      onDone(next);
+    }
+  };
+  const at = (x: number) => `${((x - min) / (max - min)) * 100}%`;
+  return (
+    <View style={ui.block}>
+      <View style={ui.line}>
+        <Text style={ui.text}>{title}</Text>
+        <Text style={ui.value}>{v}{unit}</Text>
+      </View>
+      <View style={ui.slider} onLayout={e => (width.current = e.nativeEvent.layout.width)}>
+        <View style={ui.track} />
+        <View style={[ui.track, ui.fill, {width: at(v) as any}]} />
+        {def !== undefined && <View style={[ui.dot, {left: at(def) as any}]} />}
+        <View style={[ui.thumb, {left: at(v) as any}]} />
+        <TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />
+      </View>
+    </View>
+  );
+};
+
+const XLRow = ({title, value, on, onPress}: any) => (
+  <TouchableOpacity style={[ui.line, ui.row]} onPress={onPress}>
+    <Text style={ui.text}>{title}</Text>
+    <Text style={[ui.chip, on && ui.chipOn]}>{value}</Text>
+  </TouchableOpacity>
+);
+
+export const XLitePanel = ({settings, onChange, onClose, onPreset, presetOn,
+  touchOn, onTouch}: any) => {
+  const screen = Dimensions.get('screen');
+  const drag = useDrag(settings.xl_pos_panel, {x: screen.width - 300, y: 20},
+    (p: any) => onChange({xl_pos_panel: p}));
+  const opacity = Math.round((settings.virtual_gamepad_opacity ?? 0.7) * 100);
+  const onOff = (v: boolean) => (v ? 'Nyala' : 'Mati');
+  return (
+    <View style={[ui.panel, {left: drag.at.x, top: drag.at.y, height: screen.height * 0.88}]}>
+      <View style={[ui.line, ui.header]}>
+        <View style={ui.grow}>
+          <Text style={ui.title}>⠿  Pengaturan</Text>
+          <TouchArea style={StyleSheet.absoluteFill} onXlTouch={drag.touch} />
+        </View>
+        <TouchableOpacity onPress={onClose} style={ui.close}>
+          <Text style={ui.title}>✕</Text>
+        </TouchableOpacity>
+      </View>
+      <ScrollView showsVerticalScrollIndicator={false}>
+        <Text style={ui.section}>GAMBAR</Text>
+        {rows.slice(0, 4).map(([key, title, min, max, def]) => (
+          <XLSlider key={key} title={title} min={min} max={max} def={def}
+            value={settings[key] ?? def} onDone={(v: number) => onChange({[key]: v})} />
+        ))}
+        <XLRow title="Layar lebar (masuk ulang)" value={onOff(!!settings.xl_wide)}
+          on={!!settings.xl_wide} onPress={() => onChange({xl_wide: !settings.xl_wide})} />
+        <Text style={ui.section}>KONTROL</Text>
+        <XLRow title="Sentuhan native" value={onOff(touchOn)} on={touchOn} onPress={onTouch} />
+        <XLRow title="Geser layar = kamera" value={onOff(settings.xl_look !== false)}
+          on={settings.xl_look !== false}
+          onPress={() => onChange({xl_look: settings.xl_look === false})} />
+        <XLSlider title="Sensitivitas kamera" min={1} max={6} def={2}
+          value={settings.xl_sens ?? 2} onDone={(v: number) => onChange({xl_sens: v})} />
+        <Text style={ui.section}>TOMBOL</Text>
+        <XLRow title="Preset Where Winds Meet" value={onOff(presetOn)} on={presetOn}
+          onPress={onPreset} />
+        <XLRow title="Skin preset" value={settings.xl_wwm_skin === 2 ? 'Terang' : 'Gelap'}
+          onPress={() => onChange({xl_wwm_skin: settings.xl_wwm_skin === 2 ? 1 : 2})} />
+        <XLRow title="Tampilan tombol" value={settings.xl_outline === false ? 'Penuh' : 'Garis'}
+          onPress={() => onChange({xl_outline: settings.xl_outline === false})} />
+        <XLSlider title="Opasitas" min={5} max={100} def={70} unit="%" value={opacity}
+          onDone={(v: number) => onChange({virtual_gamepad_opacity: v / 100})} />
+        <XLRow title="Gambar & kamera" value="Reset" onPress={() => {
+          const next: any = {};
+          rows.forEach(r => (next[r[0]] = r[4]));
+          onChange(next);
+        }} />
+        <XLRow title="Posisi ikon & panel" value="Reset" onPress={() =>
+          onChange({xl_pos_eye: null, xl_pos_tune: null, xl_pos_panel: null})} />
+      </ScrollView>
+    </View>
+  );
+};
+
+const font = {fontFamily: 'xl_regular', color: '#fff', includeFontPadding: false};
+const ui = StyleSheet.create({
+  panel: {position: 'absolute', width: 280, paddingHorizontal: 16, paddingBottom: 8,
+    borderRadius: 18, backgroundColor: 'rgba(16,18,22,0.92)', zIndex: 30},
+  line: {flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between'},
+  header: {paddingVertical: 10},
+  grow: {flex: 1, paddingVertical: 4},
+  close: {paddingHorizontal: 8, paddingVertical: 4},
+  title: {...font, fontFamily: 'xl_medium', fontSize: 15},
+  section: {...font, fontFamily: 'xl_medium', fontSize: 10, letterSpacing: 1.5,
+    color: '#7fd1c7', marginTop: 10, marginBottom: 2},
+  block: {paddingTop: 6},
+  row: {paddingVertical: 8},
+  text: {...font, fontSize: 12.5, flexShrink: 1},
+  value: {...font, fontSize: 12, color: '#aab'},
+  chip: {...font, fontSize: 11, paddingHorizontal: 10, paddingVertical: 3, borderRadius: 10,
+    overflow: 'hidden', backgroundColor: 'rgba(255,255,255,0.12)'},
+  chipOn: {backgroundColor: '#2e8b7f'},
+  slider: {height: 28, justifyContent: 'center', marginHorizontal: 8},
+  track: {position: 'absolute', left: 0, right: 0, height: 3, borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.18)'},
+  fill: {right: undefined, backgroundColor: '#7fd1c7'},
+  dot: {position: 'absolute', width: 8, height: 8, marginLeft: -4, borderRadius: 4,
+    backgroundColor: '#fff'},
+  thumb: {position: 'absolute', width: 16, height: 16, marginLeft: -8, borderRadius: 8,
+    backgroundColor: '#7fd1c7'},
+});
+""")
+patch(X, [('requireNativeComponent, Dimensions} from', 'requireNativeComponent, Dimensions, Vibration} from', 1)])
+patch(TC + 'XLiteTouchView.java', [
+    ('        WritableMap data = Arguments.createMap();\n',
+     '        if (getParent() != null) {\n'
+     '            getParent().requestDisallowInterceptTouchEvent(true);\n'
+     '        }\n'
+     '        WritableMap data = Arguments.createMap();\n', 1),
+])
+
+# tombol sentuh diganti tombol mata (sembunyikan semua tombol)
+sub(N, r"<XLIcon saved=\{\(settings as any\)\.xl_pos_touch\}[\s\S]*?</XLIcon>",
+    lambda m: """<XLIcon saved={xl.xl_pos_eye} offset={-72}
+          onSave={(p: any) => changeXl({xl_pos_eye: p})}
+          onTap={() => {
+            xlHeld.current.clear();
+            walking.current = false;
+            setXlHidden(v => !v);
+          }}>
+          <IconButton icon={xlHidden ? 'eye-off' : 'eye'} iconColor="#fff" size={24}
+            style={{opacity: 0.45}} />
+        </XLIcon>""")
+patch(N, [
+    ('  const walking = React.useRef(false);\n',
+     '  const walking = React.useRef(false);\n  const [xlHidden, setXlHidden] = React.useState(false);\n', 1),
+    ("    const useCustomVirtualGamepad = settings.custom_virtual_gamepad !== '';\n",
+     "    if (xlHidden) {\n      return <View style={StyleSheet.absoluteFill}>{background}</View>;\n    }\n"
+     "    const useCustomVirtualGamepad = settings.custom_virtual_gamepad !== '';\n", 1),
+    ("presetOn={xl.custom_virtual_gamepad === 'WWM'} />",
+     """presetOn={xl.custom_virtual_gamepad === 'WWM'} touchOn={touchMode}
+          onTouch={() => setTouchMode(!touchMode)} />""", 1),
+])
+
+# halaman setting aplikasi: kartu ringkas dan font yang sama
+I = 'src/components/SettingItem.tsx'
+sub(I, r"titleStyle=\{\s+isFocused\s+\? \{color: theme\.colors\.primary, fontWeight: '700'\}\s+: undefined\s+\}",
+    lambda m: """titleStyle={[
+            {fontFamily: 'xl_medium', fontSize: 15},
+            isFocused && {color: theme.colors.primary},
+          ]}
+          descriptionStyle={{fontFamily: 'xl_regular', fontSize: 12, opacity: 0.7}}""")
+sub(I, r"\{!isFocused && <Divider />\}", lambda m: '')
+patch(I, [('    marginHorizontal: 8,\n    marginVertical: 2,\n    borderRadius: 10,\n',
+           "    marginHorizontal: 12,\n    marginVertical: 4,\n    borderRadius: 14,\n    backgroundColor: 'rgba(127,127,127,0.10)',\n", 1)])
+patch('src/pages/Settings.tsx', [
+    ('    minHeight: 112,\n    borderRadius: 18,\n', '    minHeight: 84,\n    borderRadius: 14,\n', 1),
+    ("  cardTitle: {\n    fontWeight: '700',\n    marginBottom: 5,\n",
+     "  cardTitle: {\n    fontFamily: 'xl_medium',\n    marginBottom: 2,\n", 1),
+    ('  cardSummary: {\n    lineHeight: 19,\n', "  cardSummary: {\n    fontFamily: 'xl_regular',\n    lineHeight: 18,\n    opacity: 0.7,\n", 1),
+])
+print('PATCH TAHAP 9 OK')
