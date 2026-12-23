@@ -1269,3 +1269,491 @@ for name in ('ButtonView', 'DPadView'):
     }
 """ % name)
 print('PATCH OK,', len(shaders), 'shader')
+
+# ===== Tahap 6: skala gambar 0-100, ikon/panel/toolbar bisa digeser, tambah tombol =====
+X = 'src/components/XLite.tsx'
+patch(X, [
+    ('requireNativeComponent} from', 'requireNativeComponent, Dimensions} from', 1),
+    # 50 = normal. Kunci baru supaya nilai lama tidak salah terbaca
+    ("""  ['xl_bright', 'Brightness', -30, 30, 0],
+  ['xl_contrast', 'Kontras', 50, 150, 100],
+  ['xl_sat', 'Saturasi', 0, 200, 100],
+""", """  ['xl_bright2', 'Brightness', 0, 100, 50],
+  ['xl_contrast2', 'Kontras', 0, 100, 50],
+  ['xl_sat2', 'Saturasi', 0, 100, 50],
+""", 1),
+    ("""export const XLitePanel = ({settings, onChange, onClose}: any) => (
+  <View style={styles.panel}>
+    <ScrollView>
+""", """export const XLitePanel = ({settings, onChange, onClose}: any) => {
+  const screen = Dimensions.get('screen');
+  const drag = useDrag(settings.xl_pos_panel, {x: screen.width - 290, y: 40},
+    (p: any) => onChange({xl_pos_panel: p}));
+  return (
+  <View style={[styles.panel, {left: drag.at.x, top: drag.at.y, height: screen.height * 0.82}]}>
+    <View style={styles.handle}>
+      <Text style={styles.label}>⠿ Geser panel di sini</Text>
+      <TouchArea style={StyleSheet.absoluteFill} onXlTouch={drag.touch} />
+    </View>
+    <ScrollView>
+""", 1),
+    ("""      <TouchableOpacity style={styles.btn} onPress={onClose}>
+        <Text style={styles.label}>Tutup</Text>
+      </TouchableOpacity>
+    </ScrollView>
+  </View>
+);
+""", """      <TouchableOpacity style={styles.btn}
+        onPress={() => onChange({xl_pos_touch: null, xl_pos_tune: null, xl_pos_panel: null})}>
+        <Text style={styles.label}>Kembalikan posisi ikon & panel</Text>
+      </TouchableOpacity>
+      <TouchableOpacity style={styles.btn} onPress={onClose}>
+        <Text style={styles.label}>Tutup</Text>
+      </TouchableOpacity>
+    </ScrollView>
+  </View>
+  );
+};
+""", 1),
+    ("""  panel: {position: 'absolute', top: 40, bottom: 20, right: 20, width: 260,
+    padding: 10,""", """  handle: {paddingVertical: 10, marginBottom: 6, borderRadius: 6,
+    backgroundColor: 'rgba(255,255,255,0.15)'},
+  bar: {position: 'absolute', zIndex: 1001, alignItems: 'flex-start'},
+  grip: {paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8,
+    backgroundColor: 'rgba(0,0,0,0.85)'},
+  menu: {width: 300, flexDirection: 'row', flexWrap: 'wrap', marginTop: 4, padding: 4,
+    borderRadius: 8, backgroundColor: 'rgba(0,0,0,0.85)'},
+  item: {width: '33.33%', paddingVertical: 10},
+  small: {width: '20%', paddingVertical: 10},
+  panel: {position: 'absolute', width: 260,
+    padding: 10,""", 1),
+])
+
+open(X, 'a', encoding='utf-8').write(r"""
+// Geser dengan satu jari; kalau jari tidak bergerak dianggap ketukan.
+const useDrag = (saved: any, def: any, onSave?: any, onTap?: any) => {
+  const [at, setAt] = React.useState(saved ?? def);
+  const cur = React.useRef(at);
+  const grab = React.useRef<any>(null);
+  const place = (p: any) => {
+    cur.current = p;
+    setAt(p);
+  };
+  React.useEffect(() => {
+    place(saved ?? def);
+  }, [saved?.x, saved?.y, def.x, def.y]);
+  const touch = (e: any) => {
+    const t = e.nativeEvent;
+    if (t.type === 'down') {
+      if (!grab.current) {
+        grab.current = {id: t.id, px: t.px, py: t.py, ...cur.current, moved: false};
+      }
+      return;
+    }
+    const g = grab.current;
+    if (!g || t.id !== g.id) {
+      return;
+    }
+    const dx = t.px - g.px;
+    const dy = t.py - g.py;
+    g.moved = g.moved || Math.hypot(dx, dy) > 8;
+    if (g.moved) {
+      const {width, height} = Dimensions.get('screen');
+      place({x: Math.max(0, Math.min(width - 48, g.x + dx)),
+        y: Math.max(0, Math.min(height - 48, g.y + dy))});
+    }
+    if (t.type === 'up') {
+      grab.current = null;
+      if (g.moved) {
+        onSave?.(cur.current);
+      } else {
+        onTap?.();
+      }
+    }
+  };
+  return {at, touch};
+};
+
+export const XLIcon = ({saved, offset, onSave, onTap, children}: any) => {
+  const def = {x: Dimensions.get('screen').width / 2 + offset, y: 0};
+  const {at, touch} = useDrag(saved, def, onSave, onTap);
+  return (
+    <View style={{position: 'absolute', left: at.x, top: at.y, width: 48, height: 48,
+      zIndex: 20, alignItems: 'center', justifyContent: 'center'}}>
+      <View pointerEvents="none">{children}</View>
+      <TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />
+    </View>
+  );
+};
+
+const singles = ['A', 'B', 'X', 'Y', 'LeftShoulder', 'RightShoulder', 'LeftTrigger',
+  'RightTrigger', 'LeftThumb', 'RightThumb', 'View', 'Menu', 'Nexus', 'DPadUp',
+  'DPadDown', 'DPadLeft', 'DPadRight'];
+
+// Menu editor: satu pegangan kecil yang bisa digeser dan diciutkan.
+export const XLToolbar = ({items, onAdd}: any) => {
+  const [open, setOpen] = React.useState(true);
+  const [adding, setAdding] = React.useState(false);
+  const def = {x: Dimensions.get('screen').width / 2 - 150, y: 8};
+  const {at, touch} = useDrag(null, def, undefined, () => setOpen(v => !v));
+  const cell = (title: string, onPress: any, style: any) => (
+    <TouchableOpacity key={title} style={style} onPress={onPress}>
+      <Text style={styles.label}>{title}</Text>
+    </TouchableOpacity>
+  );
+  return (
+    <View style={[styles.bar, {left: at.x, top: at.y}]}>
+      <View style={styles.grip}>
+        <Text style={styles.label}>⠿ Menu {open ? '▲' : '▼'}</Text>
+        <TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />
+      </View>
+      {open && !adding && (
+        <View style={styles.menu}>
+          {cell('+ Tombol', () => setAdding(true), styles.item)}
+          {items.map((i: any) => cell(i[0], i[1], styles.item))}
+        </View>
+      )}
+      {open && adding && (
+        <View style={styles.menu}>
+          {singles.map(n => cell(short[n] ?? (n === 'Nexus' ? 'XBOX' : n), () => {
+            onAdd(n);
+            setAdding(false);
+          }, styles.small))}
+          {cell('Kembali', () => setAdding(false), styles.item)}
+        </View>
+      )}
+    </View>
+  );
+};
+""")
+
+# posisi jari di layar, dipakai untuk menggeser
+patch(TC + 'XLiteTouchView.java', [
+    ('        WritableMap data = Arguments.createMap();\n',
+     '        WritableMap data = Arguments.createMap();\n'
+     '        int[] origin = new int[2];\n'
+     '        getLocationOnScreen(origin);\n'
+     '        data.putDouble("px", (origin[0] + event.getX(index)) / density);\n'
+     '        data.putDouble("py", (origin[1] + event.getY(index)) / density);\n', 1),
+])
+
+patch(N, [
+    ('XLitePanel} from', 'XLitePanel, XLIcon} from', 1),
+    ('const xlBright = xl.xl_bright ?? 0;', 'const xlBright = xl.xl_bright2 ?? 50;', 1),
+    ('const xlContrast = xl.xl_contrast ?? 100;', 'const xlContrast = xl.xl_contrast2 ?? 50;', 1),
+    ('const xlSat = xl.xl_sat ?? 100;', 'const xlSat = xl.xl_sat2 ?? 50;', 1),
+    ('xlSharp > 0 || xlBright !== 0 || xlContrast !== 100 || xlSat !== 100;',
+     'xlSharp > 0 || xlBright !== 50 || xlContrast !== 50 || xlSat !== 50;', 1),
+    ('xlBrightness: xlBright / 100, xlContrast: xlContrast / 100,',
+     'xlBrightness: (xlBright - 50) / 100, xlContrast: 1 + (xlContrast - 50) / 100,', 1),
+    ('xlSaturation: xlSat / 100}}', 'xlSaturation: xlSat / 50}}', 1),
+])
+sub(N, r"<View\s+style=\{\{position: 'absolute', top: 0, left: '50%', marginLeft: -24, zIndex: 20\}\}>\s+<IconButton([\s\S]*?)onPress=\{\(\) => \{\s+(ToastAndroid[\s\S]*?setTouchMode\(!touchMode\);)\s+\}\}\s+/>\s+</View>",
+    lambda m: """<XLIcon saved={(settings as any).xl_pos_touch} offset={-72}
+          onSave={(p: any) => {
+            const next: any = {...settings, xl_pos_touch: p};
+            saveSettings(next);
+            setSettings(next);
+          }}
+          onTap={() => {
+            %s
+          }}>
+          <IconButton%s/>
+        </XLIcon>""" % (m[2], m[1]))
+sub(N, r"<View style=\{\{position: 'absolute', top: 0, left: '50%', marginLeft: 24, zIndex: 20\}\}>\s+(<IconButton icon=\"tune\"[^\n]*)\n\s+onPress=\{\(\) => setXlPanel\(v => !v\)\} />\s+</View>",
+    lambda m: """<XLIcon saved={xl.xl_pos_tune} offset={24}
+          onSave={(p: any) => changeXl({xl_pos_tune: p})}
+          onTap={() => setXlPanel(v => !v)}>
+          %s />
+        </XLIcon>""" % m[1])
+
+patch(E, [
+    ('XLButtonOptions} from', 'XLButtonOptions, XLToolbar} from', 1),
+    ('  const handleReset = () => {', """  const handleAdd = (n: string) => {
+    const {width, height} = Dimensions.get('window');
+    // tombol arah tunggal disimpan sebagai combo satu tombol agar tidak dibuang saat dimuat
+    const arrow = n.startsWith('DPad');
+    const name = arrow ? 'Combo' : n;
+    setButtons([...buttons, {name, id: `${name}#${Date.now()}`,
+      ...(arrow ? {combo: [n]} : {}), x: width / 2 - 30, y: height / 2 - 30,
+      scale: 1, show: true}]);
+    setReloadKey(Date.now());
+  };
+
+  const handleReset = () => {""", 1),
+])
+sub(E, r"<View style=\{styles\.actions\}>[\s\S]*?(?=\{renderButtons\(\)\})",
+    """<XLToolbar
+          onAdd={handleAdd}
+          items={[
+            ['Combo', () => setShowCombo(true)],
+            [showGrid ? 'Grid: ON' : 'Grid: OFF', () => setShowGrid(!showGrid)],
+            [t('Save'), handleSave],
+            [t('Reset'), handleReset],
+            [t('Cancel'), onCancel],
+          ]}
+        />
+
+        """)
+print('PATCH TAHAP 6 OK')
+
+# ===== Tahap 7: preset Where Winds Meet (wwm.zip), dua skin, tombol busur =====
+if not os.path.exists('wwm.zip'):
+    raise SystemExit('PATCH GAGAL: wwm.zip belum di-upload ke halaman utama repo')
+os.makedirs('android/app/src/main/res/drawable-nodpi', exist_ok=True)
+with zipfile.ZipFile('wwm.zip') as z:
+    for item in z.namelist():
+        open('android/app/src/main/res/drawable-nodpi/xlskin_' + item, 'wb').write(z.read(item))
+
+patch(X, [
+    ("return SKINS.filter(n => !n.startsWith('dpad_'));", "return SKINS.filter(n => !n.startsWith('dpad_'));", 1),
+    ("const skinsFor = (b: any) => {\n", "const skinsFor = (b: any) => {\n  if (b.wwm) {\n    return [];\n  }\n", 1),
+    ("return auto && SKINS.includes(auto)", "return !b.wwm && auto && SKINS.includes(auto)", 1),
+    ("export const ComboFace = ({button}: any) => {\n",
+     "export const ComboFace = ({button, active}: any) => {\n  if (button.wwm) {\n    return <WwmImage button={button} name={active ? 'cancel' : button.wwm} />;\n  }\n", 1),
+    ("export const ComboButton = ({button, opacity, onPressIn, onPressOut}: any) => {\n",
+     """export const ComboButton = (props: any) => {
+  const kind = props.button.wwm;
+  const Special: any = kind === 'stick' ? WwmStick : kind === 'dpad' ? WwmDpad
+    : kind === 'bow' ? WwmBow : PlainButton;
+  return <Special {...props} />;
+};
+
+// Satu tombol gamepad bisa ditahan beberapa tombol layar sekaligus (mis. LT saat membidik).
+const holds: any = {};
+const hold = (n: string, send: any) => {
+  holds[n] = (holds[n] ?? 0) + 1;
+  if (holds[n] === 1) {
+    send(n);
+  }
+};
+const unhold = (n: string, send: any) => {
+  holds[n] = Math.max(0, (holds[n] ?? 0) - 1);
+  if (holds[n] === 0) {
+    send(n);
+  }
+};
+
+const PlainButton = ({button, opacity, onPressIn, onPressOut}: any) => {
+""", 1),
+    ("run.current.pressed.forEach((n: string) => onPressOut(n));",
+     "run.current.pressed.forEach((n: string) => unhold(n, onPressOut));", 1),
+    ("run.current.pressed.push(n);\n    onPressIn(n);", "run.current.pressed.push(n);\n    hold(n, onPressIn);", 1),
+    ("onChange, onClose}: any) => {\n  const screen", "onChange, onClose, onPreset, presetOn}: any) => {\n  const screen", 1),
+    ("    <ScrollView>\n      {rows.map(", """    <ScrollView>
+      <TouchableOpacity style={styles.btn} onPress={onPreset}>
+        <Text style={styles.label}>Preset Where Winds Meet: {presetOn ? 'NYALA' : 'MATI'}</Text>
+      </TouchableOpacity>
+      <TouchableOpacity style={styles.btn}
+        onPress={() => onChange({xl_wwm_skin: settings.xl_wwm_skin === 2 ? 1 : 2})}>
+        <Text style={styles.label}>
+          Skin preset: {settings.xl_wwm_skin === 2 ? 'TERANG' : 'GELAP'}
+        </Text>
+      </TouchableOpacity>
+      {rows.map(""", 1),
+])
+
+open(X, 'a', encoding='utf-8').write(r"""
+// nama, x, y, lebar, tinggi (piksel pada gambar 2912x1344), tombol, berurutan
+const WWM: any[] = [
+  ['pause', 192, 185, 165, 172, ['Menu']], ['select', 422, 185, 165, 172, ['View']],
+  ['stick', 185, 828, 366, 366, []], ['dpad', 343, 477, 276, 275, []],
+  ['wind', 635, 364, 166, 169, ['RightThumb']], ['crouch', 617, 784, 165, 169, ['LeftThumb']],
+  ['walk', 878, 886, 171, 170, ['LeftTrigger', 'LeftThumb'], true],
+  ['light', 2170, 721, 180, 192, ['X']], ['charged', 2340, 490, 188, 126, ['Y']],
+  ['deflect', 2200, 528, 125, 125, ['RightShoulder']],
+  ['block', 1712, 815, 168, 170, ['LeftShoulder']], ['dash', 1946, 750, 126, 125, ['B']],
+  ['jump', 2371, 631, 126, 299, ['A']], ['fly', 2061, 923, 304, 125, ['A']],
+  ['lightness', 2016, 601, 182, 131, ['A']],
+  ['mskill', 817, 582, 166, 175, ['RightTrigger']],
+  ['ma', 1076, 582, 167, 175, ['RightTrigger', 'A'], true],
+  ['my', 1288, 581, 168, 176, ['RightTrigger', 'Y'], true],
+  ['mb', 1501, 582, 167, 175, ['RightTrigger', 'B'], true],
+  ['mx', 1713, 582, 168, 175, ['RightTrigger', 'X'], true],
+  ['interact', 1575, 330, 167, 170, ['RightTrigger']], ['execute', 1870, 402, 167, 170, ['Y', 'B']],
+  ['release', 2069, 257, 186, 189, ['RightTrigger']], ['bow', 2368, 270, 124, 124, []],
+  ['buff', 1922, 924, 125, 126, ['RightTrigger', 'DPadRight'], true],
+  ['lock', 2384, 942, 92, 89, ['RightThumb']],
+  ['martial', 1456, 821, 201, 169, ['LeftTrigger']],
+];
+
+export const wwmLayout = (): any[] => {
+  const {width, height} = Dimensions.get('screen');
+  const k = width / 2912;
+  return [
+    ...WWM.map(([wwm, x, y, w, h, combo, sequence]) => ({name: 'Combo', id: 'wwm_' + wwm,
+      wwm, combo, sequence: !!sequence, x: Math.round(x * k),
+      y: Math.round((y * height) / 1344), w: Math.round(w * k), h: Math.round(h * k),
+      scale: 1, show: true})),
+    // disembunyikan, supaya D-pad dan tombol makro bawaan tidak ditambahkan lagi
+    {...createDefaultVirtualDPadButton(0, 0, 160, 160), show: false, stub: true},
+    {...createDefaultMacroLayoutButton(width, height), show: false, stub: true},
+  ];
+};
+
+const sizeOf = (b: any) => ({width: b.w * (b.scale ?? 1), height: b.h * (b.scale ?? 1)});
+
+const WwmImage = ({button, name}: any) => (
+  <Image source={{uri: `xlskin_wwm${(getSettings() as any).xl_wwm_skin === 2 ? 2 : 1}_${name}`}}
+    style={sizeOf(button)} />
+);
+
+// area sentuh persis seukuran gambar
+const Box = ({button, opacity, onTouch, children}: any) => (
+  <View style={[{position: 'absolute', zIndex: 10, left: button.x, top: button.y, opacity},
+    sizeOf(button)]}>
+    {children}
+    <TouchArea style={StyleSheet.absoluteFill} onXlTouch={onTouch} />
+  </View>
+);
+
+const useFinger = (onPoint: any, onEnd: any) => {
+  const finger = React.useRef<any>(null);
+  React.useEffect(() => () => onEnd(), []);
+  return (e: any) => {
+    const t = e.nativeEvent;
+    if (t.type === 'down' && finger.current === null) {
+      finger.current = t.id;
+    }
+    if (t.id !== finger.current) {
+      return;
+    }
+    if (t.type === 'up') {
+      finger.current = null;
+      onEnd();
+    } else {
+      onPoint(t);
+    }
+  };
+};
+
+const WwmStick = ({button, opacity, onStickMove}: any) => {
+  const {width, height} = sizeOf(button);
+  const [dot, setDot] = React.useState<any>(null);
+  const touch = useFinger((t: any) => {
+    let x = (t.x - width / 2) / (width * 0.35);
+    let y = (t.y - height / 2) / (height * 0.35);
+    const d = Math.max(1, Math.hypot(x, y));
+    x /= d;
+    y /= d;
+    setDot({x, y});
+    onStickMove('left', {x, y});
+  }, () => {
+    setDot(null);
+    onStickMove('left', {x: 0, y: 0});
+  });
+  return (
+    <Box button={button} opacity={opacity} onTouch={touch}>
+      <WwmImage button={button} name="stick" />
+      {dot && <View style={{position: 'absolute', width: width * 0.3, height: width * 0.3,
+        borderRadius: width, backgroundColor: 'rgba(255,255,255,0.8)',
+        left: width * (0.35 + dot.x * 0.35), top: height * (0.35 + dot.y * 0.35)}} />}
+    </Box>
+  );
+};
+
+const WwmDpad = ({button, opacity, onPressIn, onPressOut}: any) => {
+  const {width, height} = sizeOf(button);
+  const now = React.useRef<any>(null);
+  const set = (n: any) => {
+    if (n === now.current) {
+      return;
+    }
+    if (now.current) {
+      unhold(now.current, onPressOut);
+    }
+    now.current = n;
+    if (n) {
+      hold(n, onPressIn);
+    }
+  };
+  const touch = useFinger((t: any) => {
+    const x = t.x - width / 2;
+    const y = t.y - height / 2;
+    set(Math.hypot(x, y) < width * 0.1 ? null
+      : Math.abs(x) > Math.abs(y) ? (x > 0 ? 'DPadRight' : 'DPadLeft')
+        : y > 0 ? 'DPadDown' : 'DPadUp');
+  }, () => set(null));
+  return (
+    <Box button={button} opacity={opacity} onTouch={touch}>
+      <WwmImage button={button} name="dpad" />
+    </Box>
+  );
+};
+
+// Ketuk: LT+RT sebentar lalu LT tetap ditahan. Ketuk lagi: LT dilepas.
+const WwmBow = ({button, opacity, onPressIn, onPressOut}: any) => {
+  const [aim, setAim] = React.useState(false);
+  const s = React.useRef<any>({lt: false, rt: false, timers: []});
+  const rt = (on: boolean) => {
+    if (on !== s.current.rt) {
+      s.current.rt = on;
+      on ? hold('RightTrigger', onPressIn) : unhold('RightTrigger', onPressOut);
+    }
+  };
+  const stop = () => {
+    s.current.timers.forEach(clearTimeout);
+    rt(false);
+    if (s.current.lt) {
+      s.current.lt = false;
+      unhold('LeftTrigger', onPressOut);
+    }
+  };
+  const touch = useFinger(() => {}, () => {});
+  React.useEffect(() => stop, []);
+  const onTouch = (e: any) => {
+    if (e.nativeEvent.type === 'down') {
+      if (s.current.lt) {
+        stop();
+        setAim(false);
+      } else {
+        s.current.lt = true;
+        hold('LeftTrigger', onPressIn);
+        s.current.timers = [setTimeout(() => rt(true), 80), setTimeout(() => rt(false), 260)];
+        setAim(true);
+      }
+    }
+    touch(e);
+  };
+  return (
+    <Box button={button} opacity={opacity} onTouch={onTouch}>
+      <ComboFace button={button} active={aim} />
+    </Box>
+  );
+};
+
+import {createDefaultVirtualDPadButton} from '../utils/virtualDPad';
+import {createDefaultMacroLayoutButton} from '../utils/virtualMacro';
+""")
+
+patch(G, [('onPressIn={handlePressIn} onPressOut={handlePressOut} />',
+           'onPressIn={handlePressIn} onPressOut={handlePressOut}\n              onStickMove={handleStickMove} />', 1)])
+patch(E, [
+    ('XLToolbar} from', 'XLToolbar, wwmLayout} from', 1),
+    ('{buttons.map(button => {\n', '{buttons.map(button => {\n        if ((button as any).stub) {\n          return null;\n        }\n', 1),
+    ('setButtons(defaultButtons.map(button => ({...button})));\n    setReloadKey',
+     "setButtons(profileName === 'WWM' ? wwmLayout()\n      : defaultButtons.map(button => ({...button})));\n    setReloadKey", 1),
+])
+patch(N, [
+    ('XLitePanel, XLIcon} from', 'XLitePanel, XLIcon, wwmLayout} from', 1),
+    ("import {saveSettings as saveGamepadLayout} from '../store/gamepadStore';",
+     "import {saveSettings as saveGamepadLayout, getSettings as getLayouts} from '../store/gamepadStore';", 1),
+    ('  const renderVirtualGamepad = () => {', """  const toggleWwm = () => {
+    const on = xl.custom_virtual_gamepad === 'WWM';
+    if (!on && !getLayouts().WWM) {
+      saveGamepadLayout('WWM', wwmLayout());
+    }
+    // layout sebelumnya diingat dan tidak diubah
+    changeXl(on ? {custom_virtual_gamepad: xl.xl_prev ?? ''}
+      : {custom_virtual_gamepad: 'WWM', xl_prev: xl.custom_virtual_gamepad ?? ''});
+    setGamepadLayoutVersion(prev => prev + 1);
+    setShowVirtualGamepad(true);
+  };
+
+  const renderVirtualGamepad = () => {""", 1),
+    ("const style = xl.xl_outline !== false ? 'garis' : 'penuh';",
+     "const style = `${xl.xl_outline !== false}-${xl.xl_wwm_skin ?? 1}`;", 1),
+    ('onClose={() => setXlPanel(false)} />',
+     "onClose={() => setXlPanel(false)}\n          onPreset={toggleWwm} presetOn={xl.custom_virtual_gamepad === 'WWM'} />", 1),
+])
+print('PATCH TAHAP 7 OK')
