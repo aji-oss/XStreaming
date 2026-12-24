@@ -2500,3 +2500,79 @@ patch(N, [
     ('const xlFilter = xlUp > 0 || xlDeblock > 0;', 'const xlFilter = xlUp > 0 || xlDeblock > 0 || xlPanel;', 1),
 ])
 print('PATCH TAHAP 14 OK')
+
+# ===== Tahap 15: ketajaman diperbaiki, sentuh native & tombol aktif dari awal =====
+# view Android sudah membagi nilai dengan 10, jadi 0-100 harus dikirim sebagai 0-20
+patch(N, [('xlSharp / 50 : fsrSharpness', 'xlSharp / 5 : fsrSharpness', 1)])
+# setSharpness dipanggil tiap frame, jadi tidak boleh membatalkan nilai geseran di situ
+patch(J + 'xstreaming/fsr/FsrVideoProcessor.java', [
+    ('        mobileSharpness = clamped;\n        xlSharpLive = -1f;\n', '        mobileSharpness = clamped;\n', 1),
+])
+patch(J + 'oney/WebRTCModule/RTCFsrVideoView.java', [
+    ('        fsrSharpness = sharpness;\n',
+     '        fsrSharpness = sharpness;\n        com.xstreaming.fsr.FsrVideoProcessor.xlSharpLive = -1f;\n', 1),
+])
+patch(N, [
+    ('() => !!getSettings().native_touch,', '() => (getSettings() as any).xl_touch !== false,', 1),
+    ('onTouch={() => setTouchMode(!touchMode)} />',
+     'onTouch={() => {\n            changeXl({xl_touch: !touchMode});\n            setTouchMode(!touchMode);\n          }} />', 1),
+    ('if (portraitMode || _settings.show_virtual_gamead) {\n            setShowVirtualGamepad(true);\n          }',
+     'setShowVirtualGamepad(true);', 1),
+])
+print('PATCH TAHAP 15 OK')
+
+# ===== Tahap 16: tahan tombol lalu geser = putar kamera =====
+patch(X, [
+    ('const PlainButton = ({button, opacity, onPressIn, onPressOut}: any) => {',
+     """// Tombol tetap tertekan; kalau jari digeser, geserannya juga memutar kamera.
+const useDragLook = (handler: any, onMove: any) => {
+  const settings: any = getSettings();
+  const look = useLook(settings.xl_sens ?? 2, onMove ?? (() => {}));
+  const g = React.useRef<any>(null);
+  return (e: any) => {
+    handler(e);
+    const t = e.nativeEvent;
+    if (settings.xl_drag === false) {
+      return;
+    }
+    if (t.type === 'down') {
+      if (!g.current) {
+        g.current = {id: t.id, x: t.x, y: t.y, on: false};
+      }
+      return;
+    }
+    const s = g.current;
+    if (!s || t.id !== s.id) {
+      return;
+    }
+    // jarak minimum supaya ketukan biasa tidak menggoyang kamera
+    if (!s.on && t.type !== 'up' && Math.hypot(t.x - s.x, t.y - s.y) > 14) {
+      s.on = true;
+      look({nativeEvent: {type: 'down', id: t.id, x: t.x, y: t.y}});
+    } else if (s.on) {
+      look(e);
+    }
+    if (t.type === 'up') {
+      g.current = null;
+    }
+  };
+};
+
+const PlainButton = ({button, opacity, onPressIn, onPressOut, onStickMove}: any) => {""", 1),
+    ('  return (\n    <View\n      style={{position: \'absolute\', zIndex: 10, left: button.x, top: button.y, opacity}}>',
+     '  const drag = useDragLook(touch, onStickMove);\n  return (\n    <View\n      style={{position: \'absolute\', zIndex: 10, left: button.x, top: button.y, opacity}}>', 1),
+    ('<TouchArea style={StyleSheet.absoluteFill} onXlTouch={touch} />\n    </View>\n  );\n};\n',
+     '<TouchArea style={StyleSheet.absoluteFill} onXlTouch={drag} />\n    </View>\n  );\n};\n', 1),
+    ('const WwmBow = ({button, opacity, onPressIn, onPressOut}: any) => {',
+     'const WwmBow = ({button, opacity, onPressIn, onPressOut, onStickMove}: any) => {', 1),
+    ('    <Box button={button} opacity={opacity} onTouch={onTouch}>\n      <ComboFace button={button} active={aim} />',
+     '    <Box button={button} opacity={opacity} onTouch={drag}>\n      <ComboFace button={button} active={aim} />', 1),
+    ('        <XLRow title="Geser layar = kamera"', """        <XLRow title="Geser dari tombol" value={onOff(settings.xl_drag !== false)}
+          on={settings.xl_drag !== false}
+          onPress={() => onChange({xl_drag: settings.xl_drag === false})} />
+        <XLRow title="Geser layar = kamera\"""", 1),
+])
+# hook harus dipanggil sebelum return milik tombol busur
+sub(X, r"(\n    touch\(e\);\n  \};\n)(  return \(\n    <Box button=\{button\} opacity=\{opacity\} onTouch=\{drag\}>)",
+    lambda m: m[1] + '  const drag = useDragLook(onTouch, onStickMove);\n' + m[2])
+print('PATCH TAHAP 16 OK')
