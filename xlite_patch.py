@@ -2576,3 +2576,65 @@ const PlainButton = ({button, opacity, onPressIn, onPressOut, onStickMove}: any)
 sub(X, r"(\n    touch\(e\);\n  \};\n)(  return \(\n    <Box button=\{button\} opacity=\{opacity\} onTouch=\{drag\}>)",
     lambda m: m[1] + '  const drag = useDragLook(onTouch, onStickMove);\n' + m[2])
 print('PATCH TAHAP 16 OK')
+
+# ===== Tahap 17: percobaan laporan frame ke server (Asli / Rutin / Mati) =====
+# getSettings dibaca di tiap putaran, jadi ganti mode langsung berlaku
+patch(N, [
+    ("""          setTimeout(() => {
+            sendFrame();
+          }, 2000);
+""", """          setTimeout(() => {
+            if ((getSettings() as any).xl_feedback !== 2) {
+              sendFrame();
+            }
+          }, 2000);
+""", 1),
+    ("""            frameTimer.current = setInterval(() => {
+              sendFrame();
+            }, 10 * 1000);
+""", """            let tick = 0;
+            frameTimer.current = setInterval(() => {
+              tick += 1;
+              const mode = (getSettings() as any).xl_feedback ?? 0;
+              // Asli: tiap 10 detik. Rutin: 10 kali per detik. Mati: tidak dikirim.
+              if (mode === 1 || (mode === 0 && tick % 100 === 0)) {
+                sendFrame();
+              }
+            }, 100);
+""", 1),
+])
+patch(X, [('        <Text style={ui.section}>KONTROL</Text>\n', """        <Text style={ui.section}>JARINGAN (PERCOBAAN)</Text>
+        <XLRow title="Laporan frame" value={['Asli', 'Rutin', 'Mati'][settings.xl_feedback ?? 0]}
+          on={!!settings.xl_feedback}
+          onPress={() => onChange({xl_feedback: ((settings.xl_feedback ?? 0) + 1) % 3})} />
+        <Text style={ui.section}>KONTROL</Text>
+""", 1)])
+print('PATCH TAHAP 17 OK')
+
+# ===== Tahap 18: tahan resolusi (minta ulang ke server saat turun) =====
+patch(N, [('const video_format = settings.video_format;\n', """const video_format = settings.video_format;
+
+  React.useEffect(() => {
+    const timer = setInterval(() => {
+      const now: any = getSettings();
+      if (!now.xl_hold_res) {
+        return;
+      }
+      webrtcClient?.getStreamState?.().then((res: any) => {
+        const size = /(\\d{3,})\\D+(\\d{3,})/.exec(res?.resolution || '');
+        const chosen = Number(now.resolution);
+        const target = chosen === 1081 ? 1080 : chosen;
+        if (size && Number(size[2]) < target) {
+          const control: any = webrtcClient.getChannelProcessor('control');
+          control?.sendResolutionUpdate?.(target as any);
+        }
+      }).catch(() => {});
+    }, 4000);
+    return () => clearInterval(timer);
+  }, [webrtcClient]);
+""", 1)])
+patch(X, [('        <XLRow title="Laporan frame"', """        <XLRow title="Tahan resolusi" value={onOff(!!settings.xl_hold_res)}
+          on={!!settings.xl_hold_res}
+          onPress={() => onChange({xl_hold_res: !settings.xl_hold_res})} />
+        <XLRow title="Laporan frame\"""", 1)])
+print('PATCH TAHAP 18 OK')
