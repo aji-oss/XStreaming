@@ -2701,3 +2701,102 @@ patch(N, [
           const control""", 1),
 ])
 print('PATCH TAHAP 19 OK')
+
+# ===== Tahap 20: laporan frame nyata (per frame dari decoder) =====
+with open(J + 'xstreaming/webrtc/XLFrames.java', 'w', encoding='utf-8') as f:
+    f.write('''package com.xstreaming.webrtc;
+
+import com.facebook.react.ReactApplication;
+import com.facebook.react.bridge.Arguments;
+import com.facebook.react.bridge.ReactContext;
+import com.facebook.react.bridge.WritableArray;
+import com.facebook.react.modules.core.DeviceEventManagerModule;
+
+import java.util.ArrayDeque;
+
+// Mencatat waktu tiap frame: diterima, lalu selesai didekode.
+final class XLFrames {
+    private static final ArrayDeque<long[]> pending = new ArrayDeque<>();
+    private static final ArrayDeque<double[]> done = new ArrayDeque<>();
+    private static long lastSend;
+
+    static synchronized void received(long captureNs) {
+        pending.add(new long[]{captureNs, System.nanoTime()});
+        while (pending.size() > 120) pending.poll();
+    }
+
+    static synchronized void decoded(long timestampNs) {
+        long[] item = pending.poll();
+        // buang frame yang dilewati decoder
+        while (item != null && item[0] < timestampNs - 1_000_000L && !pending.isEmpty()) {
+            item = pending.poll();
+        }
+        if (item == null) return;
+        // nomor frame 90 kHz dihitung dari waktu decoder
+        double rtp = (double) (((item[0] / 1000L) * 90000L + 500000L) / 1000000L);
+        long now = System.nanoTime();
+        done.add(new double[]{rtp, item[1], now});
+        if (now - lastSend < 50_000_000L) return;
+        lastSend = now;
+        WritableArray list = Arguments.createArray();
+        double[] d;
+        while ((d = done.poll()) != null) {
+            list.pushDouble(d[0]);
+            list.pushDouble((now - d[1]) / 1e6);
+            list.pushDouble((now - d[2]) / 1e6);
+        }
+        try {
+            ReactContext context = ((ReactApplication) com.xstreaming.MainActivity.instance.getApplication())
+                    .getReactNativeHost().getReactInstanceManager().getCurrentReactContext();
+            if (context != null) {
+                context.getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter.class).emit("xlFrames", list);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+}
+''')
+patch(J + 'xstreaming/webrtc/LowLatencyVideoDecoder.java', [
+    ('            decodeCallback.onDecodedFrame(frame, time, qp);\n',
+     '            XLFrames.decoded(frame.getTimestampNs());\n            decodeCallback.onDecodedFrame(frame, time, qp);\n', 1),
+    ('        return delegate.decode(frame, info);\n',
+     '        if (frame != null) {\n            XLFrames.received(frame.captureTimeNs);\n        }\n        return delegate.decode(frame, info);\n', 1),
+])
+patch(N, [
+    ('(getSettings() as any).xl_feedback !== 2) {', '!((getSettings() as any).xl_feedback >= 2)) {', 1),
+    ('const video_format = settings.video_format;\n', """const video_format = settings.video_format;
+
+  React.useEffect(() => {
+    const listener = DeviceEventEmitter.addListener('xlFrames', (list: number[]) => {
+      if ((getSettings() as any).xl_feedback !== 3) {
+        return;
+      }
+      const input: any = webrtcClient?.getChannelProcessor?.('input');
+      if (!input) {
+        return;
+      }
+      const now = getFrameFeedbackNowMs();
+      for (let i = 0; i + 2 < list.length; i += 3) {
+        const arrived = now - list[i + 1];
+        input.addProcessedFrame({
+          serverDataKey: list[i],
+          firstFramePacketArrivalTimeMs: arrived,
+          frameSubmittedTimeMs: arrived,
+          frameDecodedTimeMs: now - list[i + 2],
+          expectedDisplayTime: now + 1,
+        });
+        xlFrameCount.value += 1;
+      }
+    });
+    return () => listener.remove();
+  }, [webrtcClient]);
+""", 1),
+    ("wwmLayout} from '../components/XLite';", "wwmLayout, xlFrameCount} from '../components/XLite';", 1),
+])
+patch(X, [
+    ("value={['Asli', 'Rutin', 'Mati'][settings.xl_feedback ?? 0]}",
+     "value={['Asli', 'Rutin', 'Mati', `Nyata (${xlFrameCount.value})`][settings.xl_feedback ?? 0]}", 1),
+    ('(settings.xl_feedback ?? 0) + 1) % 3', '(settings.xl_feedback ?? 0) + 1) % 4', 1),
+])
+open(X, 'a', encoding='utf-8').write('\nexport const xlFrameCount = {value: 0};\n')
+print('PATCH TAHAP 20 OK')
