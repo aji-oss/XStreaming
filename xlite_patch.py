@@ -2638,3 +2638,66 @@ patch(X, [('        <XLRow title="Laporan frame"', """        <XLRow title="Taha
           onPress={() => onChange({xl_hold_res: !settings.xl_hold_res})} />
         <XLRow title="Laporan frame\"""", 1)])
 print('PATCH TAHAP 18 OK')
+
+# ===== Tahap 19: kunci WiFi performa tinggi, pemulihan setelah keluar-masuk =====
+M = J + 'xstreaming/MainActivity.java'
+patch(M, [
+    ('    checkAndEmitGamepadConnection();\n  }\n\n  private void checkAndEmitGamepadConnection',
+     '''    checkAndEmitGamepadConnection();
+
+    // cegah WiFi masuk mode hemat daya selama aplikasi terbuka
+    try {
+      if (xlWifiLock == null) {
+        android.net.wifi.WifiManager wifi = (android.net.wifi.WifiManager)
+            getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+        int mode = Build.VERSION.SDK_INT >= 29
+            ? android.net.wifi.WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            : android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF;
+        xlWifiLock = wifi.createWifiLock(mode, "xlite");
+        xlWifiLock.setReferenceCounted(false);
+      }
+      xlWifiLock.acquire();
+    } catch (Exception e) {
+      Log.w("XLite", "WifiLock gagal", e);
+    }
+  }
+
+  private void checkAndEmitGamepadConnection''', 1),
+    ('  protected void onPause() {\n', '''  protected void onPause() {
+    try {
+      if (xlWifiLock != null && xlWifiLock.isHeld()) {
+        xlWifiLock.release();
+      }
+    } catch (Exception ignored) {}
+''', 1),
+    ('  @Override\n  protected void onResume() {', '  private android.net.wifi.WifiManager.WifiLock xlWifiLock;\n\n  @Override\n  protected void onResume() {', 1),
+])
+# izin yang dibutuhkan kunci WiFi
+MF = 'android/app/src/main/AndroidManifest.xml'
+if os.path.exists(MF):
+    xml = open(MF, encoding='utf-8').read()
+    if 'android.permission.WAKE_LOCK' not in xml:
+        xml = xml.replace('<application', '<uses-permission android:name="android.permission.WAKE_LOCK" />\n    <application', 1)
+        open(MF, 'w', encoding='utf-8').write(xml)
+
+patch(N, [
+    # minta frame utuh baru begitu aplikasi dibuka lagi
+    ('          const now = getFrameFeedbackNowMs();\n          resolutionGuardStartedAtRef.current = now;\n',
+     """          [300, 1500].forEach(delay => setTimeout(() => {
+            activeWebrtcClientRef.current?.requestVideoKeyframe(true);
+          }, delay));
+          const now = getFrameFeedbackNowMs();
+          resolutionGuardStartedAtRef.current = now;
+""", 1),
+    # tahan resolusi tidak memaksa terus kalau jaringan memang sedang jelek
+    ('  React.useEffect(() => {\n    const timer = setInterval(() => {\n      const now: any = getSettings();\n',
+     '  React.useEffect(() => {\n    let low = 0;\n    const timer = setInterval(() => {\n      const now: any = getSettings();\n', 1),
+    ("""        if (size && Number(size[2]) < target) {
+          const control""", """        if (size && Number(size[2]) >= target) {
+          low = 0;
+        }
+        // 3 kali berturut-turut, lalu cukup sekali per menit
+        if (size && Number(size[2]) < target && (++low <= 3 || low % 15 === 0)) {
+          const control""", 1),
+])
+print('PATCH TAHAP 19 OK')
