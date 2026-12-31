@@ -2859,3 +2859,72 @@ patch(X, [('        <XLRow title="Tahan resolusi"', """        <XLSlider title="
           onDone={(v: number) => onChange({xl_bitrate: v})} />
         <XLRow title="Tahan resolusi\"""", 1)])
 print('PATCH TAHAP 22 OK')
+
+# ===== Tahap 23: percobaan meminta ukuran 4K (bawaan mati) =====
+patch(S, [
+    ('const width = Math.round((height * aspect) / 2) * 2;', """let width = Math.round((height * aspect) / 2) * 2;
+  if ((getSettings() as any).xl_4k) {
+    height = 2160;
+    width = Math.round((height * aspect) / 2) * 2;
+  }""", 1),
+])
+s4k = open(S, encoding='utf-8').read()
+if 'const height' in s4k:
+    open(S, 'w', encoding='utf-8').write(s4k.replace('const height', 'let height', 1))
+patch(X, [('        <XLRow title="Tahan resolusi"', """        <XLRow title="Minta 4K (masuk ulang)" value={onOff(!!settings.xl_4k)}
+          on={!!settings.xl_4k} onPress={() => onChange({xl_4k: !settings.xl_4k})} />
+        <XLRow title="Tahan resolusi\"""", 1)])
+print('PATCH TAHAP 23 OK')
+
+# ===== Tahap 24: menu selalu potret, layar penuh di game dipulihkan otomatis =====
+import glob as xlglob
+for path in xlglob.glob('src/**/*.ts*', recursive=True):
+    text = open(path, encoding='utf-8').read()
+    if 'Orientation.unlockAllOrientations()' in text:
+        open(path, 'w', encoding='utf-8').write(
+            text.replace('Orientation.unlockAllOrientations()', 'Orientation.lockToPortrait()'))
+# kunci potret sejak aplikasi dibuka (TV tidak diubah)
+open('src/App.tsx', 'a', encoding='utf-8').write("""
+if (!require('react-native').Platform.isTV) {
+  require('react-native-orientation-locker').default.lockToPortrait();
+}
+""")
+F = J + 'xstreaming/FullScreenManager.java'
+text = open(F, encoding='utf-8').read()
+text, on = re.subn(r'(void immersiveModeOn\(\)\s*\{\n)', r'\1        xlImmersive = true;\n', text)
+text, off = re.subn(r'(void immersiveModeOff\(\)\s*\{\n)', r'\1        xlImmersive = false;\n', text)
+text, cls = re.subn(r'(class FullScreenManager[^{]*\{\n)', r'\1    public static volatile boolean xlImmersive = false;\n', text)
+if (on, off, cls) != (1, 1, 1):
+    raise SystemExit('PATCH GAGAL FullScreenManager.java: %s' % ((on, off, cls),))
+open(F, 'w', encoding='utf-8').write(text)
+patch(J + 'xstreaming/MainActivity.java', [
+    ('  protected void onCreate(Bundle savedInstanceState) {\n', '''  protected void onCreate(Bundle savedInstanceState) {
+    // tombol navigasi muncul lagi (dialog, volume, dll) -> sembunyikan kembali
+    getWindow().getDecorView().setOnSystemUiVisibilityChangeListener(visibility -> xlFullScreen(800));
+''', 1),
+    ('  public static MainActivity instance;\n', '''  public static MainActivity instance;
+
+  private void xlFullScreen(long delay) {
+    final android.view.View view = getWindow().getDecorView();
+    view.postDelayed(() -> {
+      if (FullScreenManager.xlImmersive) {
+        view.setSystemUiVisibility(android.view.View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            | android.view.View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            | android.view.View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+            | android.view.View.SYSTEM_UI_FLAG_FULLSCREEN
+            | android.view.View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+      }
+    }, delay);
+  }
+
+  @Override
+  public void onWindowFocusChanged(boolean hasFocus) {
+    super.onWindowFocusChanged(hasFocus);
+    if (hasFocus) {
+      xlFullScreen(100);
+    }
+  }
+''', 1),
+])
+print('PATCH TAHAP 24 OK')
