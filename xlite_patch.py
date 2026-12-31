@@ -2800,3 +2800,30 @@ patch(X, [
 ])
 open(X, 'a', encoding='utf-8').write('\nexport const xlFrameCount = {value: 0};\n')
 print('PATCH TAHAP 20 OK')
+
+# ===== Tahap 21: level H264 tinggi pada offer ke server; laporan Nyata jadi bawaan =====
+patch(N, [
+    ('              .sendSDPOffer(offer)\n',
+     """              .sendSDPOffer({
+                sdp: (getSettings() as any).xl_level
+                  ? String(offer.sdp).replace(
+                      /(profile-level-id=[0-9a-fA-F]{4})([0-9a-fA-F]{2})/g,
+                      (all: string, head: string, level: string) =>
+                        parseInt(level, 16) < 0x33 ? head + '33' : all,
+                    )
+                  : offer.sdp,
+              })
+""", 1),
+    ('!((getSettings() as any).xl_feedback >= 2)) {', '((getSettings() as any).xl_feedback ?? 3) < 2) {', 1),
+    ('const mode = (getSettings() as any).xl_feedback ?? 0;', 'const mode = (getSettings() as any).xl_feedback ?? 3;', 1),
+    ('if ((getSettings() as any).xl_feedback !== 3) {', 'if (((getSettings() as any).xl_feedback ?? 3) !== 3) {', 1),
+])
+patch(X, [
+    ('[settings.xl_feedback ?? 0]}', '[settings.xl_feedback ?? 3]}', 1),
+    ('((settings.xl_feedback ?? 0) + 1) % 4', '((settings.xl_feedback ?? 3) + 1) % 4', 1),
+    ('        <XLRow title="Tahan resolusi"', """        <XLRow title="Level H264 tinggi (masuk ulang)" value={onOff(!!settings.xl_level)}
+          on={!!settings.xl_level}
+          onPress={() => onChange({xl_level: !settings.xl_level})} />
+        <XLRow title="Tahan resolusi\"""", 1),
+])
+print('PATCH TAHAP 21 OK')
