@@ -2827,3 +2827,35 @@ patch(X, [
         <XLRow title="Tahan resolusi\"""", 1),
 ])
 print('PATCH TAHAP 21 OK')
+
+# ===== Tahap 22: minta bitrate di offer yang dikirim ke server (0 = tidak diubah) =====
+patch(N, [
+    ('              .sendSDPOffer({\n                sdp: ', '              .sendSDPOffer({\n                sdp: xlAskBitrate(', 1),
+    ('                  : offer.sdp,\n              })\n', '                  : offer.sdp),\n              })\n', 1),
+])
+open(N, 'a', encoding='utf-8').write(r"""
+function xlAskBitrate(sdp: string): string {
+  const kbps = Number((getSettings() as any).xl_bitrate || 0) * 1000;
+  if (!kbps) {
+    return sdp;
+  }
+  return String(sdp)
+    .split(/(?=^m=)/m)
+    .map(part => {
+      if (!part.startsWith('m=video')) {
+        return part;
+      }
+      return part
+        .replace(/^b=.*\r\n/gm, '')
+        .replace(/^(c=.*\r\n)/m, `$1b=AS:${kbps}\r\nb=TIAS:${kbps * 1000}\r\n`)
+        .replace(/^(a=fmtp:\d+ (?!apt=).*?)(\r?)$/gm,
+          `$1;x-google-min-bitrate=${Math.round(kbps / 2)};x-google-start-bitrate=${kbps};x-google-max-bitrate=${kbps}$2`);
+    })
+    .join('');
+}
+""")
+patch(X, [('        <XLRow title="Tahan resolusi"', """        <XLSlider title="Minta bitrate, 0 = auto (masuk ulang)" min={0} max={50} def={0}
+          unit=" Mbps" value={settings.xl_bitrate ?? 0}
+          onDone={(v: number) => onChange({xl_bitrate: v})} />
+        <XLRow title="Tahan resolusi\"""", 1)])
+print('PATCH TAHAP 22 OK')
