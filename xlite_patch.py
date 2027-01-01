@@ -2928,3 +2928,153 @@ patch(J + 'xstreaming/MainActivity.java', [
 ''', 1),
 ])
 print('PATCH TAHAP 24 OK')
+
+# ===== Tahap 25: buang fitur yang tidak berpengaruh, matikan pop-up update =====
+# baris panel dihapus; nilai yang terlanjur tersimpan juga diabaikan
+for title in ('<XLSlider title="Minta bitrate', '<XLRow title="Level H264', '<XLRow title="Minta 4K', '<XLRow title="Laporan frame'):
+    sub(X, r'        ' + re.escape(title) + r'[\s\S]*?/>\n', lambda m: '')
+patch(N, [
+    ('(getSettings() as any).xl_level\n', 'false\n', 1),
+    ('Number((getSettings() as any).xl_bitrate || 0) * 1000', '0', 1),
+    ('((getSettings() as any).xl_feedback ?? 3) < 2) {', 'false) {', 1),
+    ('const mode = (getSettings() as any).xl_feedback ?? 3;', 'const mode: number = 3;', 1),
+    ('if (((getSettings() as any).xl_feedback ?? 3) !== 3) {', 'if (!isConnected.current) {', 1),
+])
+patch(S, [('if ((getSettings() as any).xl_4k) {', 'if (false) {', 1)])
+patch('src/pages/SettingsGroup.tsx', [
+    ('      items.map(item => ({\n        id: item.name,\n',
+     """      items
+        .filter(item => !['xcloud_bitrate_mode', 'native_touch', 'show_virtual_gamead'].includes(item.name))
+        .map(item => ({
+        id: item.name,\n""", 1),
+])
+patch('src/App.tsx', [('!settings.check_update || updateCheckedRef.current', 'true || updateCheckedRef.current', 1)])
+print('PATCH TAHAP 25 OK')
+
+# ===== Tahap 26: pilihan jenis ketajaman (Adaptif, AMD CAS, AMD RCAS, Luma) =====
+FS = 'android/app/src/main/assets/fsr/2.0/adaptive_sharpen_fragment.glsl'
+patch(FS, [
+    ('void xlBase() {', 'uniform float xlMode;\n\nvoid xlBase() {', 1),
+    ('    gl_FragColor = vec4(enhanced, 1.0);\n}\n', """    float amount = clamp(sharpness * 0.5, 0.0, 1.0);
+    vec3 ring = north + south + west + east;
+    vec3 mn = min(min(north, south), min(west, east));
+    vec3 mx = max(max(north, south), max(west, east));
+    if (xlMode > 2.5) {
+        // LumaSharpen 1.5 (SweetFX, CeeJay.dk, MIT). pattern 1, clamp 0.035
+        vec2 h = texel * 0.5;
+        vec3 soft = 0.25 * (sampleInput(vTexCoord + vec2(h.x, -h.y)) + sampleInput(vTexCoord - h) +
+            sampleInput(vTexCoord + h) + sampleInput(vTexCoord - vec2(h.x, -h.y)));
+        vec3 k = vec3(0.2126, 0.7152, 0.0722) * (2.0 * amount) * (0.5 / 0.035);
+        float sl = clamp(dot(center - soft, k) + 0.5, 0.0, 1.0);
+        enhanced = center + (0.07 * sl - 0.035);
+    } else if (xlMode > 1.5) {
+        // FsrRcasF dari ffx_fsr1.h. Copyright (c) 2021 Advanced Micro Devices, Inc. (MIT)
+        vec3 hitMin = min(mn, center) / max(4.0 * mx, vec3(0.0001));
+        vec3 hitMax = (1.0 - max(mx, center)) / min(4.0 * mn - 4.0, vec3(-0.0001));
+        vec3 l = max(-hitMin, hitMax);
+        float lobe = max(-0.1875, min(max(l.r, max(l.g, l.b)), 0.0)) * amount;
+        enhanced = (lobe * ring + center) / (4.0 * lobe + 1.0);
+    } else if (xlMode > 0.5) {
+        // CasFilter (sharpen only) dari ffx_cas.h. Copyright (c) 2020 Advanced Micro Devices, Inc. (MIT)
+        vec3 b = north * north, d = west * west, e = center * center;
+        vec3 f = east * east, h = south * south;
+        vec3 lo = min(min(d, min(e, f)), min(b, h));
+        vec3 hi = max(max(d, max(e, f)), max(b, h));
+        vec3 amp = sqrt(clamp(min(lo, 1.0 - hi) / max(hi, vec3(0.0001)), 0.0, 1.0));
+        float w = amp.g * (-1.0 / mix(8.0, 5.0, amount));
+        vec3 cas = sqrt(clamp(((b + d + f + h) * w + e) / (1.0 + 4.0 * w), 0.0, 1.0));
+        enhanced = mix(center, cas, min(amount * 20.0, 1.0));
+    }
+    gl_FragColor = vec4(clamp(enhanced, 0.0, 1.0), 1.0);
+}
+""", 1),
+])
+patch(J + 'xstreaming/fsr/FsrVideoProcessor.java', [
+    ('program.setFloatUniform("xlPower", xlPower);',
+     'program.setFloatUniform("xlPower", xlPower);\n            program.setFloatUniform("xlMode", xlMode);', 1),
+    ('    public static volatile float xlPower = 0.5f;\n',
+     '    public static volatile float xlPower = 0.5f;\n    public static volatile float xlMode = 0f;\n', 1),
+])
+patch(J + 'oney/WebRTCModule/RTCFsrVideoViewManager.java', [
+    ('    @ReactProp(name = \"enhancementMode\")', """    @ReactProp(name = \"xlMode\", defaultFloat = 0f)
+    public void set_xlMode(RTCFsrVideoView view, float value) {
+        com.xstreaming.fsr.FsrVideoProcessor.xlMode = value;
+    }
+
+    @ReactProp(name = \"enhancementMode\")""", 1),
+])
+patch(N, [('xlPower: (xl.xl_power ?? 50) / 100,', 'xlPower: (xl.xl_power ?? 50) / 100, xlMode: xl.xl_sharp_mode ?? 0,', 1)])
+patch(X, [('        <XLRow title="Upscaler"', """        <XLRow title="Jenis ketajaman"
+          value={['Adaptif', 'AMD CAS', 'AMD RCAS', 'LumaSharpen'][settings.xl_sharp_mode ?? 0]}
+          on={!!settings.xl_sharp_mode}
+          onPress={() => onChange({xl_sharp_mode: ((settings.xl_sharp_mode ?? 0) + 1) % 4})} />
+        <XLRow title="Upscaler\"""", 1)])
+print('PATCH TAHAP 26 OK')
+
+# ===== Tahap 27: NVIDIA NVSharpen (dari NIS_Scaler.h) =====
+patch(FS, [
+    ('uniform float xlMode;\n', """uniform float xlMode;
+
+// NVSharpen dari NVIDIA Image Scaling (NIS_Scaler.h), Copyright (c) NVIDIA, lisensi MIT.
+// Konstanta mengikuti konfigurasi SDR bawaan NIS.
+float nisUsm(float a, float b, float c, float d, float e, float strength, float limit) {
+    float y = clamp((-0.6001 * b + 1.2002 * c - 0.6001 * d) * strength, -limit, limit);
+    float ac = max(max(a, b), c) - min(min(a, b), c);
+    float bc = max(max(c, d), e) - min(min(c, d), e);
+    float ratio = max(ac, bc) / (min(ac, bc) + 0.0001);
+    return y * (1.0 - clamp((ratio - 2.0) * 0.125, 0.0, 1.0));
+}
+
+float nisSharpen(vec2 uv, vec2 t, float amount) {
+    #define P(r, c) dot(sampleInput(uv + vec2(float(c) - 2.0, float(r) - 2.0) * t), vec3(0.2126, 0.7152, 0.0722))
+    float p00 = P(0, 0), p02 = P(0, 2), p04 = P(0, 4);
+    float p11 = P(1, 1), p12 = P(1, 2), p13 = P(1, 3);
+    float p20 = P(2, 0), p21 = P(2, 1), p22 = P(2, 2), p23 = P(2, 3), p24 = P(2, 4);
+    float p31 = P(3, 1), p32 = P(3, 2), p33 = P(3, 3);
+    float p42 = P(4, 2);
+
+    float slider = amount - 0.5;
+    float up = step(0.0, slider);
+    float sMin = max(0.0, 0.4 + slider * mix(1.0, 1.25, up) * 1.1);
+    float sMax = 1.6 + slider * mix(1.75, 1.25, up) * 1.8;
+    float lMin = max(0.1, 0.14 + slider * mix(1.0, 1.25, up) * 0.32);
+    float lMax = 0.5 + slider * mix(1.0, 1.25, up) * 0.6;
+    float scaleY = 1.0 - clamp((p22 - 0.45) / 0.45, 0.0, 1.0);
+    float strength = scaleY * (sMax - sMin) + sMin;
+    float limit = (scaleY * (lMax - lMin) + lMin) * p22;
+
+    // arah tepi (GetEdgeMap) pada 3x3 tengah
+    float g0 = abs(p11 + p12 + p13 - p31 - p32 - p33);
+    float g45 = abs(p21 + p11 + p12 - p32 - p33 - p23);
+    float g90 = abs(p11 + p21 + p31 - p13 - p23 - p33);
+    float g135 = abs(p21 + p31 + p32 - p12 - p13 - p23);
+    float aMax = max(g0, g90), aMin = min(g0, g90);
+    float bMax = max(g45, g135), bMin = min(g45, g135);
+    if (aMax + bMax == 0.0) {
+        return 0.0;
+    }
+    float e = min(aMax / (aMax + bMax), 1.0);
+    bool ca = aMax > aMin * 2.201 && aMax > 0.0625 && aMax > bMin;
+    bool cb = bMax > bMin * 2.201 && bMax > 0.0625 && bMax > aMin;
+    float ea = (ca && cb) ? e : 1.0;
+    float eb = (ca && cb) ? 1.0 - e : 1.0;
+    float sum = 0.0;
+    if (ca) {
+        sum += ea * (aMax == g0 ? nisUsm(p02, p12, p22, p32, p42, strength, limit)
+            : nisUsm(p20, p21, p22, p23, p24, strength, limit));
+    }
+    if (cb) {
+        sum += eb * (bMax == g45
+            ? nisUsm(p11, 0.5 * (p21 + p12), p22, 0.5 * (p32 + p23), p33, strength, limit)
+            : nisUsm(p31, 0.5 * (p32 + p21), p22, 0.5 * (p23 + p12), p13, strength, limit));
+    }
+    return sum;
+}
+""", 1),
+    ('    if (xlMode > 2.5) {', """    if (xlMode > 3.5) {
+        enhanced = center + nisSharpen(vTexCoord, texel, amount) * min(amount * 20.0, 1.0);
+    } else if (xlMode > 2.5) {""", 1),
+])
+patch(X, [("'AMD RCAS', 'LumaSharpen']", "'AMD RCAS', 'LumaSharpen', 'NVIDIA NIS']", 1),
+          ('((settings.xl_sharp_mode ?? 0) + 1) % 4', '((settings.xl_sharp_mode ?? 0) + 1) % 5', 1)])
+print('PATCH TAHAP 27 OK')
