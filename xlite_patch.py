@@ -3078,3 +3078,410 @@ float nisSharpen(vec2 uv, vec2 t, float amount) {
 patch(X, [("'AMD RCAS', 'LumaSharpen']", "'AMD RCAS', 'LumaSharpen', 'NVIDIA NIS']", 1),
           ('((settings.xl_sharp_mode ?? 0) + 1) % 4', '((settings.xl_sharp_mode ?? 0) + 1) % 5', 1)])
 print('PATCH TAHAP 27 OK')
+
+# ===== Tahap 28: FSR 1 EASU, koreksi chroma 4:2:0, kejernihan detail (bawaan mati) =====
+patch(FS, [
+    ('vec3 xlSample(vec2 uv, vec2 t) {', """// FsrEasuF dari ffx_fsr1.h. Copyright (c) 2021 Advanced Micro Devices, Inc. (MIT)
+void easuSet(inout vec2 dir, inout float len, float w, float a, float b, float c, float d, float e) {
+    float lenX = 1.0 / max(max(abs(d - c), abs(c - b)), 0.00001);
+    float dirX = d - b;
+    dir.x += dirX * w;
+    lenX = clamp(abs(dirX) * lenX, 0.0, 1.0);
+    len += lenX * lenX * w;
+    float lenY = 1.0 / max(max(abs(e - c), abs(c - a)), 0.00001);
+    float dirY = e - a;
+    dir.y += dirY * w;
+    lenY = clamp(abs(dirY) * lenY, 0.0, 1.0);
+    len += lenY * lenY * w;
+}
+
+void easuTap(inout vec3 aC, inout float aW, vec2 off, vec2 dir, vec2 len, float lob, float clp, vec3 c) {
+    vec2 v = vec2(off.x * dir.x + off.y * dir.y, off.x * -dir.y + off.y * dir.x) * len;
+    float d2 = min(dot(v, v), clp);
+    float wB = 0.4 * d2 - 1.0;
+    float wA = lob * d2 - 1.0;
+    wB *= wB;
+    wA *= wA;
+    wB = 1.5625 * wB - 0.5625;
+    float w = wB * wA;
+    aC += c * w;
+    aW += w;
+}
+
+vec3 easu(vec2 uv, vec2 t) {
+    vec2 p = uv / t - 0.5;
+    vec2 fp = floor(p);
+    vec2 pp = p - fp;
+    vec2 o = (fp + 0.5) * t;
+    #define S(x, y) sampleInput(o + vec2(x, y) * t)
+    #define L(c) (c.b * 0.5 + (c.r * 0.5 + c.g))
+    vec3 b = S(0.0, -1.0), c = S(1.0, -1.0), e = S(-1.0, 0.0), f = S(0.0, 0.0);
+    vec3 g = S(1.0, 0.0), h = S(2.0, 0.0), i = S(-1.0, 1.0), j = S(0.0, 1.0);
+    vec3 k = S(1.0, 1.0), l = S(2.0, 1.0), n = S(0.0, 2.0), q = S(1.0, 2.0);
+    vec2 dir = vec2(0.0);
+    float len = 0.0;
+    easuSet(dir, len, (1.0 - pp.x) * (1.0 - pp.y), L(b), L(e), L(f), L(g), L(j));
+    easuSet(dir, len, pp.x * (1.0 - pp.y), L(c), L(f), L(g), L(h), L(k));
+    easuSet(dir, len, (1.0 - pp.x) * pp.y, L(f), L(i), L(j), L(k), L(n));
+    easuSet(dir, len, pp.x * pp.y, L(g), L(j), L(k), L(l), L(q));
+    float dirR = dot(dir, dir);
+    bool zro = dirR < 1.0 / 32768.0;
+    dirR = zro ? 1.0 : inversesqrt(dirR);
+    dir.x = zro ? 1.0 : dir.x;
+    dir *= dirR;
+    len = len * 0.5;
+    len *= len;
+    float stretch = dot(dir, dir) / max(abs(dir.x), abs(dir.y));
+    vec2 len2 = vec2(1.0 + (stretch - 1.0) * len, 1.0 - 0.5 * len);
+    float lob = 0.5 + ((1.0 / 4.0 - 0.04) - 0.5) * len;
+    float clp = 1.0 / lob;
+    vec3 min4 = min(min(f, g), min(j, k));
+    vec3 max4 = max(max(f, g), max(j, k));
+    vec3 aC = vec3(0.0);
+    float aW = 0.0;
+    easuTap(aC, aW, vec2(0.0, -1.0) - pp, dir, len2, lob, clp, b);
+    easuTap(aC, aW, vec2(1.0, -1.0) - pp, dir, len2, lob, clp, c);
+    easuTap(aC, aW, vec2(-1.0, 1.0) - pp, dir, len2, lob, clp, i);
+    easuTap(aC, aW, vec2(0.0, 1.0) - pp, dir, len2, lob, clp, j);
+    easuTap(aC, aW, -pp, dir, len2, lob, clp, f);
+    easuTap(aC, aW, vec2(-1.0, 0.0) - pp, dir, len2, lob, clp, e);
+    easuTap(aC, aW, vec2(1.0, 1.0) - pp, dir, len2, lob, clp, k);
+    easuTap(aC, aW, vec2(2.0, 1.0) - pp, dir, len2, lob, clp, l);
+    easuTap(aC, aW, vec2(2.0, 0.0) - pp, dir, len2, lob, clp, h);
+    easuTap(aC, aW, vec2(1.0, 0.0) - pp, dir, len2, lob, clp, g);
+    easuTap(aC, aW, vec2(1.0, 2.0) - pp, dir, len2, lob, clp, q);
+    easuTap(aC, aW, vec2(0.0, 2.0) - pp, dir, len2, lob, clp, n);
+    return min(max4, max(min4, aC / aW));
+}
+
+vec3 xlSample(vec2 uv, vec2 t) {""", 1),
+    ('vec3 c = xlUp > 1.5 ?', 'vec3 c = xlUp > 2.5 ? easu(uv, t) : xlUp > 1.5 ?', 1),
+    ('uniform float xlMode;\n', 'uniform float xlMode;\nuniform float xlChroma;\nuniform float xlClarity;\n', 1),
+    ('    gl_FragColor = vec4(clamp(enhanced, 0.0, 1.0), 1.0);', """    vec3 weights = vec3(0.2126, 0.7152, 0.0722);
+    if (xlChroma > 0.001 || xlClarity > 0.001) {
+        float y = dot(enhanced, weights);
+        vec3 colorSum = vec3(0.0);
+        float colorWeight = 0.0001;
+        float around = 0.0;
+        for (int i = 0; i < 4; i++) {
+            vec2 d = i == 0 ? vec2(1.0, 1.0) : i == 1 ? vec2(-1.0, 1.0)
+                : i == 2 ? vec2(1.0, -1.0) : vec2(-1.0, -1.0);
+            // warna tetangga dipakai hanya kalau terangnya mirip (4:2:0: warna setengah resolusi)
+            vec3 near = sampleInput(vTexCoord + d * texel);
+            float ny = dot(near, weights);
+            float w = max(0.0, 1.0 - abs(ny - y) * 10.0);
+            colorSum += (near - ny) * w;
+            colorWeight += w;
+            around += dot(sampleInput(vTexCoord + d * texel * 4.0), weights);
+        }
+        vec3 chroma = mix(enhanced - y, colorSum / colorWeight, xlChroma * min(colorWeight, 1.0));
+        float detail = clamp(y - around * 0.25, -0.15, 0.15) * xlClarity * 0.7;
+        enhanced = vec3(y + detail) + chroma;
+    }
+    gl_FragColor = vec4(clamp(enhanced, 0.0, 1.0), 1.0);""", 1),
+])
+P = J + 'xstreaming/fsr/FsrVideoProcessor.java'
+patch(P, [
+    ('program.setFloatUniform("xlMode", xlMode);',
+     'program.setFloatUniform("xlMode", xlMode);\n            program.setFloatUniform("xlChroma", xlChroma);\n            program.setFloatUniform("xlClarity", xlClarity);', 1),
+    ('    public static volatile float xlMode = 0f;\n',
+     '    public static volatile float xlMode = 0f;\n    public static volatile float xlChroma = 0f;\n    public static volatile float xlClarity = 0f;\n', 1),
+    ('            case "xl_clean": xlDeblock = v / 50f; break;\n',
+     '            case "xl_clean": xlDeblock = v / 50f; break;\n            case "xl_chroma": xlChroma = v / 100f; break;\n            case "xl_clarity": xlClarity = v / 100f; break;\n', 1),
+])
+more = ''
+for name in ('xlChroma', 'xlClarity'):
+    more += f'    @ReactProp(name = "{name}", defaultFloat = 0f)\n    public void set_{name}(RTCFsrVideoView view, float value) {{\n        com.xstreaming.fsr.FsrVideoProcessor.{name} = value;\n    }}\n\n'
+patch(J + 'oney/WebRTCModule/RTCFsrVideoViewManager.java', [
+    ('    @ReactProp(name = \"enhancementMode\")', more + '    @ReactProp(name = \"enhancementMode\")', 1),
+])
+patch(N, [
+    ('xlMode: xl.xl_sharp_mode ?? 0,', 'xlMode: xl.xl_sharp_mode ?? 0, xlChroma: (xl.xl_chroma ?? 0) / 100, xlClarity: (xl.xl_clarity ?? 0) / 100,', 1),
+    ('xlUp > 0 || xlDeblock > 0 || xlPanel;', 'xlUp > 0 || xlDeblock > 0 || xlPanel ||\n    (xl.xl_chroma ?? 0) > 0 || (xl.xl_clarity ?? 0) > 0;', 1),
+])
+patch(X, [
+    ("['Mati', 'Bicubic', 'SGSR 1']", "['Mati', 'Bicubic', 'SGSR 1', 'FSR 1 EASU']", 1),
+    ('((settings.xl_up ?? 0) + 1) % 3', '((settings.xl_up ?? 0) + 1) % 4', 1),
+    ('{!!settings.xl_up && (', '{(settings.xl_up === 1 || settings.xl_up === 2) && (', 1),
+    ('        <XLRow title="Rasio aspek"', """        <XLSlider live="xl_clarity" title="Kejernihan detail" min={0} max={100} def={0}
+          value={settings.xl_clarity ?? 0} onDone={(v: number) => onChange({xl_clarity: v})} />
+        <XLSlider live="xl_chroma" title="Koreksi warna 4:2:0" min={0} max={100} def={0}
+          value={settings.xl_chroma ?? 0} onDone={(v: number) => onChange({xl_chroma: v})} />
+        <XLRow title="Rasio aspek\"""", 1),
+])
+print('PATCH TAHAP 28 OK')
+
+# ===== Tahap 29: stabilisasi gerak (campur dengan frame sebelumnya di bagian diam) =====
+text = open(FS, encoding='utf-8').read().rstrip()
+if not text.endswith('}'):
+    raise SystemExit('PATCH GAGAL: akhir shader tidak dikenali')
+open(FS, 'w', encoding='utf-8').write(text[:-1] + """  if (xlStable > 0.001) {
+    vec3 prev = texture2D(xlPrev, (gl_FragCoord.xy - xlView.xy) / xlView.zw).rgb;
+    vec3 diff = abs(prev - gl_FragColor.rgb);
+    float moved = smoothstep(0.02, 0.07, max(diff.r, max(diff.g, diff.b)));
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, prev, xlStable * 0.65 * (1.0 - moved));
+  }
+}
+""")
+patch(FS, [('uniform float xlSat;\nvoid main() {',
+            'uniform float xlSat;\nuniform sampler2D xlPrev;\nuniform float xlStable;\nuniform vec4 xlView;\nvoid main() {', 1)])
+patch(P, [
+    ('    private boolean drawAdaptiveSharpen(int frameTexture,\n', """    // frame terakhir yang tampil, untuk stabilisasi
+    private int xlPrevTex;
+    private int xlPrevW;
+    private int xlPrevH;
+    private final int[] xlViewport = new int[4];
+
+    private void xlPreparePrev() {
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, xlViewport, 0);
+        if (xlPrevTex == 0) {
+            int[] ids = new int[1];
+            GLES20.glGenTextures(1, ids, 0);
+            xlPrevTex = ids[0];
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, xlPrevTex);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            xlPrevW = 0;
+        }
+    }
+
+    private void xlKeepFrame() {
+        if (xlStable <= 0f) {
+            xlPrevW = 0;
+            return;
+        }
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, xlPrevTex);
+        GLES20.glCopyTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGB,
+                xlViewport[0], xlViewport[1], xlViewport[2], xlViewport[3], 0);
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        xlPrevW = xlViewport[2];
+        xlPrevH = xlViewport[3];
+    }
+
+    private boolean drawAdaptiveSharpen(int frameTexture,
+""", 1),
+    ('            xlColor(program);\n            program.bindAttributesAndUniforms();\n        } catch (GlException | IOException e) {\n            Log.e(TAG, \"Failed to bind adaptive sharpen shader\", e);\n',
+     """            xlColor(program);
+            xlPreparePrev();
+            boolean ready = xlPrevW == xlViewport[2] && xlPrevH == xlViewport[3];
+            program.setSamplerTexIdUniform("xlPrev", xlPrevTex, 1);
+            program.setFloatUniform("xlStable", ready ? xlStable : 0f);
+            program.setFloatsUniform("xlView", new float[]{
+                    xlViewport[0], xlViewport[1], xlViewport[2], xlViewport[3]});
+            program.bindAttributesAndUniforms();
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, xlPrevTex);
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+        } catch (GlException | IOException e) {
+            Log.e(TAG, "Failed to bind adaptive sharpen shader", e);
+""", 1),
+    ('        if (!checkGlError(\"Adaptive sharpen draw failed\")) {\n            return drawPassthrough(frameTexture, transformMatrix);\n        }\n',
+     '        if (!checkGlError(\"Adaptive sharpen draw failed\")) {\n            return drawPassthrough(frameTexture, transformMatrix);\n        }\n        xlKeepFrame();\n', 1),
+    ('    public static volatile float xlClarity = 0f;\n',
+     '    public static volatile float xlClarity = 0f;\n    public static volatile float xlStable = 0f;\n', 1),
+    ('            case "xl_clarity": xlClarity = v / 100f; break;\n',
+     '            case "xl_clarity": xlClarity = v / 100f; break;\n            case "xl_stable": xlStable = v / 100f; break;\n', 1),
+])
+patch(J + 'oney/WebRTCModule/RTCFsrVideoViewManager.java', [
+    ('    @ReactProp(name = \"enhancementMode\")', '    @ReactProp(name = "xlStable", defaultFloat = 0f)\n    public void set_xlStable(RTCFsrVideoView view, float value) {\n        com.xstreaming.fsr.FsrVideoProcessor.xlStable = value;\n    }\n\n    @ReactProp(name = "enhancementMode")', 1),
+])
+patch(N, [
+    ('xlClarity: (xl.xl_clarity ?? 0) / 100,', 'xlClarity: (xl.xl_clarity ?? 0) / 100, xlStable: (xl.xl_stable ?? 0) / 100,', 1),
+    ('(xl.xl_clarity ?? 0) > 0;', '(xl.xl_clarity ?? 0) > 0 || (xl.xl_stable ?? 0) > 0;', 1),
+])
+patch(X, [('        <XLRow title="Rasio aspek"', """        <XLSlider live="xl_stable" title="Stabilisasi gerak" min={0} max={100} def={0}
+          value={settings.xl_stable ?? 0} onDone={(v: number) => onChange({xl_stable: v})} />
+        <XLRow title="Rasio aspek\"""", 1)])
+print('PATCH TAHAP 29 OK')
+
+# ===== Tahap 30: Anime4K Restore CNN (S), bobot dibaca dari file asli (MIT, bloc97) =====
+NN = 'Anime4K_Restore_CNN_S.glsl'
+if not os.path.exists(NN):
+    raise SystemExit('PATCH GAGAL: upload %s ke halaman utama repo' % NN)
+blocks = [b for b in open(NN, encoding='utf-8').read().split('//!DESC') if 'vec4 hook()' in b]
+if len(blocks) != 4:
+    raise SystemExit('PATCH GAGAL: isi %s tidak dikenali' % NN)
+for number, block in enumerate(blocks, 1):
+    body = block[block.index('#define go_0'):].strip()
+    head = '#ifdef GL_FRAGMENT_PRECISION_HIGH\nprecision highp float;\n#else\nprecision mediump float;\n#endif\n'
+    if number == 1:
+        head = '#extension GL_OES_EGL_image_external : require\n' + head + 'uniform samplerExternalOES u_tex;\n'
+        name = 'MAIN_texOff'
+    else:
+        head += 'uniform sampler2D u_tex;\n'
+        name = {2: 'conv2d_tf_texOff', 3: 'conv2d_1_tf_texOff', 4: 'conv2d_2_tf_texOff'}[number]
+    head += 'uniform vec2 u_px;\nvarying vec2 v_uv;\n#define %s(o) texture2D(u_tex, v_uv + (o) * u_px)\n' % name
+    # tahap akhir hanya menyimpan selisihnya; ditambahkan ke gambar asli oleh shader utama
+    body = body.replace('MAIN_tex(MAIN_pos)', 'vec4(0.0)')
+    open('android/app/src/main/assets/fsr/xlnn%d.glsl' % number, 'w', encoding='utf-8').write(
+        head + body + '\nvoid main() {\n    gl_FragColor = hook();\n}\n')
+
+open(J + 'xstreaming/fsr/XLNeural.java', 'w', encoding='utf-8').write('''package com.xstreaming.fsr;
+
+import android.content.Context;
+import android.opengl.GLES20;
+import android.util.Log;
+
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.util.Scanner;
+
+// Empat tahap CNN ke tekstur half float. Kalau GPU menolak, fitur mati sendiri.
+final class XLNeural {
+    private static final int HALF_FLOAT = 0x8D61;
+    private static final int EXTERNAL = 0x8D65;
+    private final int[] program = new int[4];
+    private final int[] texture = new int[4];
+    private final int[] frame = new int[4];
+    private int blank;
+    private int width;
+    private int height;
+    private boolean broken;
+    private final FloatBuffer quad = ByteBuffer.allocateDirect(32)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1});
+
+    int blank() {
+        if (blank == 0) {
+            int[] id = new int[1];
+            GLES20.glGenTextures(1, id, 0);
+            blank = id[0];
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, blank);
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, 1, 1, 0,
+                    GLES20.GL_RGBA, GLES20.GL_UNSIGNED_BYTE, null);
+        }
+        return blank;
+    }
+
+    private static int shader(int type, String source) {
+        int id = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(id, source);
+        GLES20.glCompileShader(id);
+        int[] ok = new int[1];
+        GLES20.glGetShaderiv(id, GLES20.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) throw new RuntimeException(GLES20.glGetShaderInfoLog(id));
+        return id;
+    }
+
+    private void build(Context context) throws Exception {
+        int vertex = shader(GLES20.GL_VERTEX_SHADER,
+                "attribute vec2 a_pos; varying vec2 v_uv;"
+                + "void main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }");
+        for (int i = 0; i < 4; i++) {
+            try (InputStream in = context.getAssets().open("fsr/xlnn" + (i + 1) + ".glsl")) {
+                String source = new Scanner(in, "UTF-8").useDelimiter("\\\\A").next();
+                program[i] = GLES20.glCreateProgram();
+                GLES20.glAttachShader(program[i], vertex);
+                GLES20.glAttachShader(program[i], shader(GLES20.GL_FRAGMENT_SHADER, source));
+                GLES20.glBindAttribLocation(program[i], 0, "a_pos");
+                GLES20.glLinkProgram(program[i]);
+                int[] ok = new int[1];
+                GLES20.glGetProgramiv(program[i], GLES20.GL_LINK_STATUS, ok, 0);
+                if (ok[0] == 0) throw new RuntimeException("link " + i);
+            }
+        }
+    }
+
+    private void resize(int w, int h) {
+        if (texture[0] == 0) {
+            GLES20.glGenTextures(4, texture, 0);
+            GLES20.glGenFramebuffers(4, frame, 0);
+        }
+        for (int i = 0; i < 4; i++) {
+            int filter = i == 3 ? GLES20.GL_LINEAR : GLES20.GL_NEAREST;
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture[i]);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, filter);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, filter);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGBA, w, h, 0,
+                    GLES20.GL_RGBA, HALF_FLOAT, null);
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frame[i]);
+            GLES20.glFramebufferTexture2D(GLES20.GL_FRAMEBUFFER, GLES20.GL_COLOR_ATTACHMENT0,
+                    GLES20.GL_TEXTURE_2D, texture[i], 0);
+            if (GLES20.glCheckFramebufferStatus(GLES20.GL_FRAMEBUFFER) != GLES20.GL_FRAMEBUFFER_COMPLETE) {
+                throw new RuntimeException("half float tidak didukung");
+            }
+        }
+        width = w;
+        height = h;
+    }
+
+    // mengembalikan tekstur selisih, atau tekstur kosong kalau gagal
+    int run(Context context, int source, int sourceWidth, int sourceHeight, float mode) {
+        if (broken || mode < 0.5f) return blank();
+        int[] oldFrame = new int[1];
+        int[] viewport = new int[4];
+        GLES20.glGetIntegerv(GLES20.GL_FRAMEBUFFER_BINDING, oldFrame, 0);
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, viewport, 0);
+        try {
+            if (program[3] == 0) build(context);
+            int w = mode > 1.5f ? sourceWidth : sourceWidth / 2;
+            int h = mode > 1.5f ? sourceHeight : sourceHeight / 2;
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            if (w != width || h != height) resize(w, h);
+            GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+            quad.position(0);
+            GLES20.glEnableVertexAttribArray(0);
+            GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad);
+            GLES20.glViewport(0, 0, w, h);
+            for (int i = 0; i < 4; i++) {
+                GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, frame[i]);
+                GLES20.glUseProgram(program[i]);
+                GLES20.glBindTexture(i == 0 ? EXTERNAL : GLES20.GL_TEXTURE_2D, i == 0 ? source : texture[i - 1]);
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(program[i], "u_tex"), 0);
+                GLES20.glUniform2f(GLES20.glGetUniformLocation(program[i], "u_px"), 1f / w, 1f / h);
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+            }
+            return texture[3];
+        } catch (Exception e) {
+            Log.e("XLNeural", "dimatikan", e);
+            broken = true;
+            return blank();
+        } finally {
+            while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
+                // error tahap neural tidak boleh mengganggu penajaman
+            }
+            GLES20.glDisableVertexAttribArray(0);
+            GLES20.glBindFramebuffer(GLES20.GL_FRAMEBUFFER, oldFrame[0]);
+            GLES20.glViewport(viewport[0], viewport[1], viewport[2], viewport[3]);
+        }
+    }
+}
+''')
+
+patch(FS, [
+    ('vec3 sampleInput(vec2 uv) {\n    return applyHdrToneMap(texture2D(inputTexture, uv).rgb);\n}\n',
+     'uniform sampler2D xlRes;\nuniform float xlNeural;\n\nvec3 sampleInput(vec2 uv) {\n    vec3 c = applyHdrToneMap(texture2D(inputTexture, uv).rgb);\n    if (xlNeural > 0.5) {\n        c = clamp(c + texture2D(xlRes, uv).rgb, 0.0, 1.0);\n    }\n    return c;\n}\n', 1),
+])
+patch(P, [
+    ('    private int xlPrevTex;\n', '    private int xlPrevTex;\n    private final XLNeural xlNet = new XLNeural();\n', 1),
+    ('            xlPreparePrev();\n', '''            xlPreparePrev();
+            int residual = xlNet.run(context, frameTexture, frameWidth, frameHeight, xlNeural);
+            program.use();
+            program.setSamplerTexIdUniform("xlRes", residual, 2);
+            program.setFloatUniform("xlNeural", residual == xlNet.blank() ? 0f : xlNeural);
+''', 1),
+    ('            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, xlPrevTex);\n            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);\n        } catch',
+     '            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, xlPrevTex);\n            GLES20.glActiveTexture(GLES20.GL_TEXTURE2);\n            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, residual);\n            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);\n        } catch', 1),
+    ('    public static volatile float xlStable = 0f;\n', '    public static volatile float xlStable = 0f;\n    public static volatile float xlNeural = 0f;\n', 1),
+])
+patch(J + 'oney/WebRTCModule/RTCFsrVideoViewManager.java', [
+    ('    @ReactProp(name = \"enhancementMode\")', '    @ReactProp(name = "xlNeural", defaultFloat = 0f)\n    public void set_xlNeural(RTCFsrVideoView view, float value) {\n        com.xstreaming.fsr.FsrVideoProcessor.xlNeural = value;\n    }\n\n    @ReactProp(name = "enhancementMode")', 1),
+])
+patch(N, [
+    ('xlStable: (xl.xl_stable ?? 0) / 100,', 'xlStable: (xl.xl_stable ?? 0) / 100, xlNeural: xl.xl_neural ?? 0,', 1),
+    ('(xl.xl_stable ?? 0) > 0;', '(xl.xl_stable ?? 0) > 0 || (xl.xl_neural ?? 0) > 0;', 1),
+])
+patch(X, [('        <XLRow title="Rasio aspek"', """        <XLRow title="Neural (Anime4K)" value={['Mati', 'Ringan', 'Penuh'][settings.xl_neural ?? 0]}
+          on={!!settings.xl_neural}
+          onPress={() => onChange({xl_neural: ((settings.xl_neural ?? 0) + 1) % 3})} />
+        <XLRow title="Rasio aspek\"""", 1)])
+print('PATCH TAHAP 30 OK')
