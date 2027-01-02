@@ -3226,3 +3226,10 @@ patch(J + 'xstreaming/fsr/FsrVideoProcessor.java', [
      '    public static volatile float xlClarity = 0f;\n    private static boolean xlErrorShown;\n', 1),
 ])
 print('PATCH TAHAP 31 OK')
+
+# ===== Tahap 32: semua jenis error penajaman kembali ke tampilan biasa (warna tetap jalan) =====
+patch(J + 'xstreaming/fsr/FsrVideoProcessor.java', [
+    ('        } catch (GlException | IOException e) {\n            Log.e(TAG, "Failed to bind adaptive sharpen shader", e);\n',
+     '        } catch (Exception e) {\n            Log.e(TAG, "Failed to bind adaptive sharpen shader", e);\n', 1),
+])
+print('PATCH TAHAP 32 OK')
