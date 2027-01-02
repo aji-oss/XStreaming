@@ -3233,3 +3233,141 @@ patch(J + 'xstreaming/fsr/FsrVideoProcessor.java', [
      '        } catch (Exception e) {\n            Log.e(TAG, "Failed to bind adaptive sharpen shader", e);\n', 1),
 ])
 print('PATCH TAHAP 32 OK')
+
+# ===== Tahap 33: sakelar level H264 kembali; stabilisasi sebagai tahap terpisah =====
+patch(N, [('xlAskBitrate(false\n', 'xlAskBitrate((getSettings() as any).xl_level\n', 1)])
+patch(X, [('        <XLRow title="Tahan resolusi"', """        <XLRow title="Level H264 tinggi (masuk ulang)" value={onOff(!!settings.xl_level)}
+          on={!!settings.xl_level} onPress={() => onChange({xl_level: !settings.xl_level})} />
+        <XLRow title="Tahan resolusi\"""", 1)])
+
+open(J + 'xstreaming/fsr/XLStable.java', 'w', encoding='utf-8').write('''package com.xstreaming.fsr;
+
+import android.opengl.GLES20;
+import android.util.Log;
+
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+
+// Dijalankan setelah gambar jadi: bagian yang hampir diam dicampur dengan frame sebelumnya.
+final class XLStable {
+    private final int[] texture = new int[2];
+    private int program;
+    private int width;
+    private int height;
+    private boolean ready;
+    private boolean broken;
+    private final FloatBuffer quad = ByteBuffer.allocateDirect(32)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer()
+            .put(new float[]{-1, -1, 1, -1, -1, 1, 1, 1});
+
+    private static int shader(int type, String source) {
+        int id = GLES20.glCreateShader(type);
+        GLES20.glShaderSource(id, source);
+        GLES20.glCompileShader(id);
+        int[] ok = new int[1];
+        GLES20.glGetShaderiv(id, GLES20.GL_COMPILE_STATUS, ok, 0);
+        if (ok[0] == 0) throw new RuntimeException(GLES20.glGetShaderInfoLog(id));
+        return id;
+    }
+
+    private void build() {
+        program = GLES20.glCreateProgram();
+        GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER,
+                "attribute vec2 a_pos; varying vec2 v_uv;"
+                + "void main() { v_uv = a_pos * 0.5 + 0.5; gl_Position = vec4(a_pos, 0.0, 1.0); }"));
+        GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER,
+                "precision mediump float; varying vec2 v_uv;"
+                + "uniform sampler2D u_now; uniform sampler2D u_prev; uniform float u_amount;"
+                + "void main() {"
+                + "  vec3 now = texture2D(u_now, v_uv).rgb;"
+                + "  vec3 prev = texture2D(u_prev, v_uv).rgb;"
+                + "  vec3 d = abs(prev - now);"
+                + "  float moved = smoothstep(0.02, 0.07, max(d.r, max(d.g, d.b)));"
+                + "  gl_FragColor = vec4(mix(now, prev, u_amount * 0.65 * (1.0 - moved)), 1.0);"
+                + "}"));
+        GLES20.glBindAttribLocation(program, 0, "a_pos");
+        GLES20.glLinkProgram(program);
+        int[] ok = new int[1];
+        GLES20.glGetProgramiv(program, GLES20.GL_LINK_STATUS, ok, 0);
+        if (ok[0] == 0) throw new RuntimeException("link");
+        GLES20.glGenTextures(2, texture, 0);
+        for (int id : texture) {
+            GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, id);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_NEAREST);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_NEAREST);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE);
+            GLES20.glTexParameteri(GLES20.GL_TEXTURE_2D, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE);
+        }
+    }
+
+    private static void copy(int target, int[] v) {
+        GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, target);
+        GLES20.glCopyTexImage2D(GLES20.GL_TEXTURE_2D, 0, GLES20.GL_RGB, v[0], v[1], v[2], v[3], 0);
+    }
+
+    void run(float amount) {
+        if (broken || amount <= 0f) {
+            ready = false;
+            return;
+        }
+        int[] v = new int[4];
+        GLES20.glGetIntegerv(GLES20.GL_VIEWPORT, v, 0);
+        try {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            if (program == 0) build();
+            if (v[2] != width || v[3] != height) {
+                width = v[2];
+                height = v[3];
+                ready = false;
+            }
+            copy(texture[0], v);
+            if (ready) {
+                GLES20.glActiveTexture(GLES20.GL_TEXTURE1);
+                GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture[1]);
+                GLES20.glUseProgram(program);
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "u_now"), 0);
+                GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "u_prev"), 1);
+                GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "u_amount"), amount);
+                GLES20.glBindBuffer(GLES20.GL_ARRAY_BUFFER, 0);
+                quad.position(0);
+                GLES20.glEnableVertexAttribArray(0);
+                GLES20.glVertexAttribPointer(0, 2, GLES20.GL_FLOAT, false, 0, quad);
+                GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
+                GLES20.glDisableVertexAttribArray(0);
+            }
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            copy(texture[1], v);
+            ready = true;
+        } catch (Exception e) {
+            Log.e("XLStable", "dimatikan", e);
+            broken = true;
+        } finally {
+            GLES20.glActiveTexture(GLES20.GL_TEXTURE0);
+            while (GLES20.glGetError() != GLES20.GL_NO_ERROR) {
+                // error di sini tidak boleh mengganggu gambar utama
+            }
+        }
+    }
+}
+''')
+P = J + 'xstreaming/fsr/FsrVideoProcessor.java'
+fail = '        if (!checkGlError("Adaptive sharpen draw failed")) {\n            return drawPassthrough(frameTexture, transformMatrix);\n        }\n'
+patch(P, [
+    (fail, fail + '        xlSteady.run(xlStable);\n', 1),
+    ('    public static volatile float xlClarity = 0f;\n',
+     '    public static volatile float xlClarity = 0f;\n    public static volatile float xlStable = 0f;\n    private final XLStable xlSteady = new XLStable();\n', 1),
+    ('            case "xl_clarity": xlClarity = v / 100f; break;\n',
+     '            case "xl_clarity": xlClarity = v / 100f; break;\n            case "xl_stable": xlStable = v / 100f; break;\n', 1),
+])
+patch(J + 'oney/WebRTCModule/RTCFsrVideoViewManager.java', [
+    ('    @ReactProp(name = \"enhancementMode\")', '    @ReactProp(name = "xlStable", defaultFloat = 0f)\n    public void set_xlStable(RTCFsrVideoView view, float value) {\n        com.xstreaming.fsr.FsrVideoProcessor.xlStable = value;\n    }\n\n    @ReactProp(name = "enhancementMode")', 1),
+])
+patch(N, [
+    ('xlClarity: (xl.xl_clarity ?? 0) / 100,', 'xlClarity: (xl.xl_clarity ?? 0) / 100, xlStable: (xl.xl_stable ?? 0) / 100,', 1),
+    ('(xl.xl_clarity ?? 0) > 0;', '(xl.xl_clarity ?? 0) > 0 || (xl.xl_stable ?? 0) > 0;', 1),
+])
+patch(X, [('        <XLRow title="Rasio aspek"', """        <XLSlider live="xl_stable" title="Stabilisasi gerak" min={0} max={100} def={0}
+          value={settings.xl_stable ?? 0} onDone={(v: number) => onChange({xl_stable: v})} />
+        <XLRow title="Rasio aspek\"""", 1)])
+print('PATCH TAHAP 33 OK')
